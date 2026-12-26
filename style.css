@@ -868,3 +868,27 @@ body.has-crown .acc-crown { display: inline; }
 .mini-btn { min-height: 48px; padding: 4px 18px; font-size: 20px; font-weight: 800; color: #1a4fb3; background: #fff; border: 3px solid #bcd4ff; border-radius: 999px; }
 @media (max-width: 760px) { #btn-progress span { display: none; } }
 .progress-msg.bad { color: #e65100; }
+
+/* ===== Відповідь на загадку: текст або голос ===== */
+.riddle-box { margin-top: 14px; }
+.riddle-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; align-items: stretch; }
+.riddle-input {
+  flex: 1 1 240px; min-width: 0; min-height: 64px; padding: 6px 18px;
+  font: inherit; font-size: 28px; font-weight: 700; color: var(--ink);
+  background: #fff; border: 4px solid #bcd4ff; border-radius: 20px;
+}
+.riddle-input:focus { outline: none; border-color: #2f6fed; }
+.riddle-input:disabled { background: #f1f5f9; }
+.mic-btn, .send-btn {
+  min-height: 64px; font-size: 28px; font-weight: 800; border-radius: 20px; border: 3px solid #388e3c;
+  color: #fff; background: var(--green); box-shadow: 0 4px 0 #388e3c;
+}
+.mic-btn { width: 72px; background: #ff7043; border-color: #e64a19; box-shadow: 0 4px 0 #e64a19; }
+.send-btn { padding: 4px 22px; }
+.mic-btn:disabled, .send-btn:disabled { opacity: .5; }
+.mic-btn.listening { animation: pulse 1s ease-in-out infinite; background: #e53935; }
+@keyframes pulse { 50% { transform: scale(1.12); } }
+.riddle-feedback { min-height: 40px; margin: 12px 0 0; text-align: center; font-size: 24px; font-weight: 800; color: #455a64; }
+.riddle-feedback.warn { color: #e65100; }
+.riddle-feedback.good { color: #2e7d32; }
+@media (prefers-reduced-motion: reduce) { .mic-btn.listening { animation: none; } }

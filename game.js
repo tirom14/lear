@@ -1469,21 +1469,21 @@ const JOKES = [
   { k: 'joke', t: 'Зайчик рахує: три морквини та ще дві — це п’ять! Ням-ням, чудова математика!' },
   { k: 'joke', t: '— Чому слоненя не вміє літати? — Бо ще не навчилося махати вухами!' },
 
-  { k: 'riddle', q: 'Чотири однакові сторони й чотири кути. Хто це?', a: 'Квадрат!' },
-  { k: 'riddle', q: 'Три кути і три сторони. Хто це?', a: 'Трикутник!' },
-  { k: 'riddle', q: 'Кутів немає, а котиться. Що це?', a: 'Куля! Наприклад, м’яч.' },
-  { k: 'riddle', q: 'Скільки лапок у двох котиків?', a: 'Вісім!' },
-  { k: 'riddle', q: 'Скільки вушок у трьох мишок?', a: 'Шість!' },
-  { k: 'riddle', q: 'Скільки пальчиків на двох руках?', a: 'Десять!' },
-  { k: 'riddle', q: 'Без рук, без ніг, а ворота відчиняє. Хто це?', a: 'Вітер!' },
-  { k: 'riddle', q: 'Зверху зелений, всередині червоний і солодкий. Що це?', a: 'Кавун!' },
-  { k: 'riddle', q: 'Влітку сірий, а взимку білий. Хто це?', a: 'Заєць!' },
-  { k: 'riddle', q: 'Що має стрілки, але не вміє стріляти?', a: 'Годинник!' },
-  { k: 'riddle', q: 'Хто носить будиночок на спині?', a: 'Равлик!' },
-  { k: 'riddle', q: 'Жовтий, кислий і росте на дереві. Що це?', a: 'Лимон!' },
-  { k: 'riddle', q: 'Хто в лісі любить мед і довго спить узимку?', a: 'Ведмідь!' },
-  { k: 'riddle', q: 'Скільки ніжок у двох курочок?', a: 'Чотири!' },
-  { k: 'riddle', q: 'Сидить дід у сто шуб одягнений. Хто його роздягає, той сльози проливає. Що це?', a: 'Цибуля!' },
+  { k: 'riddle', q: 'Чотири однакові сторони й чотири кути. Хто це?', a: 'Квадрат!', ok: ['квадрат'], h: 'Усі сторони рівні, як у віконця.' },
+  { k: 'riddle', q: 'Три кути і три сторони. Хто це?', a: 'Трикутник!', ok: ['трикутник'], h: 'Схожий на дах будиночка.' },
+  { k: 'riddle', q: 'Кутів немає, а котиться. Що це?', a: 'Куля! Наприклад, м’яч.', ok: ['куля', 'мяч', 'кулька'], h: 'Котиться, як м’ячик.' },
+  { k: 'riddle', q: 'Скільки лапок у двох котиків?', a: 'Вісім!', ok: ['8', 'вісім'], h: 'У одного котика чотири лапки. Додай ще чотири.', n: 8 },
+  { k: 'riddle', q: 'Скільки вушок у трьох мишок?', a: 'Шість!', ok: ['6', 'шість'], h: 'У мишки два вушка. Рахуй по два: 2, 4…', n: 6 },
+  { k: 'riddle', q: 'Скільки пальчиків на двох руках?', a: 'Десять!', ok: ['10', 'десять'], h: 'На одній руці п’ять пальчиків.', n: 10 },
+  { k: 'riddle', q: 'Без рук, без ніг, а ворота відчиняє. Хто це?', a: 'Вітер!', ok: ['вітер', 'вітерець'], h: 'Він дме й шумить у деревах.' },
+  { k: 'riddle', q: 'Зверху зелений, всередині червоний і солодкий. Що це?', a: 'Кавун!', ok: ['кавун'], h: 'Великий, смугастий, з кісточками.' },
+  { k: 'riddle', q: 'Влітку сірий, а взимку білий. Хто це?', a: 'Заєць!', ok: ['заєць', 'зайця', 'зайчик'], h: 'Довговухий, любить моркву.' },
+  { k: 'riddle', q: 'Що має стрілки, але не вміє стріляти?', a: 'Годинник!', ok: ['годинник'], h: 'Показує, котра година.' },
+  { k: 'riddle', q: 'Хто носить будиночок на спині?', a: 'Равлик!', ok: ['равлик', 'слимак'], h: 'Повільний і лишає блискучий слід.' },
+  { k: 'riddle', q: 'Жовтий, кислий і росте на дереві. Що це?', a: 'Лимон!', ok: ['лимон'], h: 'Дуже кислий, але до чаю смачний.' },
+  { k: 'riddle', q: 'Хто в лісі любить мед і довго спить узимку?', a: 'Ведмідь!', ok: ['ведмідь', 'ведмед', 'ведмедик'], h: 'Великий, клишоногий, любить малину.' },
+  { k: 'riddle', q: 'Скільки ніжок у двох курочок?', a: 'Чотири!', ok: ['4', 'чотири'], h: 'У курочки дві ніжки. Додай ще дві.', n: 4 },
+  { k: 'riddle', q: 'Сидить дід у сто шуб одягнений. Хто його роздягає, той сльози проливає. Що це?', a: 'Цибуля!', ok: ['цибуля', 'цибулина'], h: 'Від неї плачуть, а в борщі смачна.' },
 
   { k: 'fact', t: 'Сова може повернути голову майже на 270 градусів!' },
   { k: 'fact', t: 'Сови літають майже безшумно. Тихо-тихо!' },
@@ -1500,6 +1500,65 @@ const JOKES = [
   { k: 'fact', t: 'Совам не потрібні окуляри, але мені вони личать!' },
   { k: 'fact', t: 'Очі в сови не крутяться. Тому вона крутить головою!' }
 ];
+
+/* ---------- Розпізнавання відповіді на загадку ---------- */
+const NUM_WORDS = { 'нуль': 0, 'один': 1, 'одна': 1, 'два': 2, 'дві': 2, 'три': 3, 'чотири': 4, 'пять': 5, 'шість': 6, 'сім': 7, 'вісім': 8, 'девять': 9, 'десять': 10 };
+
+const normText = (t) => String(t).toLowerCase().replace(/[’'`ʼ]/g, '').replace(/[^a-zа-яіїєґ0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+const words = (t) => normText(t).split(' ').filter(Boolean);
+
+function commonPrefix(a, b) { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; }
+
+function lev1(a, b) {                     /* чи різняться слова не більш ніж на 1 літеру */
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1);
+  const [l, s] = a.length > b.length ? [a, b] : [b, a];
+  return l.slice(i + 1) === s.slice(i);
+}
+
+function wordMatches(w, ok) {
+  if (ok.length <= 2 || /^\d+$/.test(ok)) return w === ok;
+  if (commonPrefix(w, ok) >= Math.max(3, ok.length - 2)) return true;
+  return ok.length >= 5 && w.length >= 5 && lev1(w, ok);
+}
+
+function riddleCheck(riddle, text) {
+  const ws = words(text);
+  const oks = riddle.ok.map(normText);
+  if (ws.some((w) => oks.some((o) => wordMatches(w, o)))) return { ok: true };
+  let num = null;
+  ws.forEach((w) => { if (/^\d+$/.test(w)) num = Number(w); else if (w in NUM_WORDS) num = NUM_WORDS[w]; });
+  if (riddle.n !== undefined && num !== null) return { ok: false, dir: num > riddle.n ? 'less' : 'more' };
+  const near = ws.some((w) => oks.some((o) => o.length > 3 && w.length > 2 && commonPrefix(w, o) >= 2));
+  return { ok: false, near };
+}
+
+/* ---------- Голосове введення (Web Speech API; найкраще в Chrome і Edge) ---------- */
+const Voice = {
+  rec: null,
+  supported() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); },
+  stop() { if (this.rec) { try { this.rec.abort(); } catch (e) { /* нічого */ } this.rec = null; } },
+  listen(onText, onState, onError) {
+    const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    this.stop();
+    const r = new Rec();
+    this.rec = r;
+    r.lang = 'uk-UA';
+    r.interimResults = false;
+    r.maxAlternatives = 5;
+    r.onstart = () => onState(true);
+    r.onend = () => { onState(false); if (this.rec === r) this.rec = null; };
+    r.onerror = (e) => onError(e.error);
+    r.onresult = (e) => {
+      const alts = [];
+      for (let i = 0; i < e.results[0].length; i++) alts.push(e.results[0][i].transcript);
+      onText(alts);
+    };
+    try { r.start(); } catch (err) { onError('start'); }
+    setTimeout(() => { if (this.rec === r) { try { r.stop(); } catch (e) { /* нічого */ } } }, 9000);
+  }
+};
 
 function nextJoke() {
   let pool = JOKES.map((_, i) => i).filter((i) => !G.jokesSeen.includes(i));
@@ -1762,7 +1821,7 @@ const Bonus = {
   revealed: false,
 
   later(fn, ms) { this.timers.push(setTimeout(fn, ms)); },
-  cleanup() { this.timers.forEach(clearTimeout); this.timers = []; this.state = {}; },
+  cleanup() { this.timers.forEach(clearTimeout); this.timers = []; this.state = {}; Voice.stop(); this.ui = null; },
 
   api() {
     return {
@@ -1813,18 +1872,119 @@ const Bonus = {
     more.hidden = false;
     if (j.k === 'riddle') {
       body.querySelector('.joke-answer').textContent = j.a;
-      more.textContent = '💡 Відповідь';
+      more.textContent = '💡 Покажи відповідь';
       $('bonus-next').hidden = !this.finished;
+      this.buildAnswerUI(body, j);
     } else {
       more.textContent = '🎤 Ще одне';
       this.finish(0);
     }
   },
 
+  /* Поле відповіді: текст або голос; Сова підказує, якщо не вгадав */
+  buildAnswerUI(body, j) {
+    this.tries = 0;
+    const box = el('div', 'riddle-box', `
+      <div class="riddle-row">
+        <input class="riddle-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off"
+               maxlength="40" placeholder="Напиши відповідь…" aria-label="Відповідь">
+        <button class="mic-btn" type="button" title="Сказати голосом" aria-label="Сказати голосом">🎤</button>
+        <button class="send-btn" type="button">Відповісти ✔</button>
+      </div>
+      <p class="riddle-feedback" role="status"></p>`);
+    body.appendChild(box);
+    const input = box.querySelector('.riddle-input');
+    const mic = box.querySelector('.mic-btn');
+    const fb = box.querySelector('.riddle-feedback');
+    this.ui = { box, input, mic, fb, send: box.querySelector('.send-btn') };
+
+    const submit = (text) => this.checkAnswer(text);
+    this.ui.send.addEventListener('click', () => { SFX.click(); submit(input.value); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(input.value); });
+
+    if (!Voice.supported()) {
+      mic.hidden = true;
+    } else {
+      mic.addEventListener('click', () => {
+        if (this.revealed) return;
+        SFX.click();
+        if (Voice.rec) { Voice.stop(); mic.classList.remove('listening'); return; }
+        fb.className = 'riddle-feedback';
+        fb.textContent = 'Слухаю тебе… Говори!';
+        Voice.listen(
+          (alts) => {
+            input.value = alts[0];
+            const hit = alts.find((a) => riddleCheck(j, a).ok);
+            submit(hit || alts[0]);
+          },
+          (on) => mic.classList.toggle('listening', on),
+          (err) => {
+            mic.classList.remove('listening');
+            fb.className = 'riddle-feedback warn';
+            fb.textContent = err === 'not-allowed' || err === 'service-not-allowed'
+              ? 'Мікрофон вимкнений. Дозволь його або напиши відповідь.'
+              : err === 'no-speech' ? 'Я нічого не почула. Спробуй ще раз!'
+              : err === 'network' ? 'Для голосу потрібен інтернет. Напиши відповідь!'
+              : err === 'aborted' ? '' : 'Голос не вийшов. Напиши відповідь!';
+          }
+        );
+      });
+    }
+    setTimeout(() => { if (!this.revealed) input.focus(); }, 100);
+  },
+
+  checkAnswer(text) {
+    const j = this.current;
+    const { fb, input } = this.ui || {};
+    if (!j || j.k !== 'riddle' || this.revealed || !fb) return;
+    if (!normText(text)) {
+      fb.className = 'riddle-feedback warn';
+      fb.textContent = 'Напиши або скажи відповідь. Я чекаю.';
+      return;
+    }
+    const r = riddleCheck(j, text);
+    if (r.ok) {
+      this.revealed = true;
+      Voice.stop();
+      fb.className = 'riddle-feedback good';
+      fb.textContent = pick(VOICE.praise);
+      $('bonus-body').querySelector('.joke-answer').hidden = false;
+      $('bonus-more').textContent = '🎤 Ще одне';
+      input.disabled = true; this.ui.send.disabled = true; this.ui.mic.disabled = true;
+      SFX.correct();
+      this.finish(1);
+      return;
+    }
+    this.tries++;
+    SFX.soft();
+    fb.className = 'riddle-feedback warn';
+    const first = j.a.trim()[0].toUpperCase();
+    if (this.tries >= 4) {
+      this.revealed = true;
+      fb.className = 'riddle-feedback';
+      fb.textContent = 'Ну добре, відповідь — ось. Наступну вгадаєш!';
+      $('bonus-body').querySelector('.joke-answer').hidden = false;
+      $('bonus-more').textContent = '🎤 Ще одне';
+      input.disabled = true; this.ui.send.disabled = true; this.ui.mic.disabled = true;
+      this.finish(0);
+      return;
+    }
+    let msg;
+    if (r.dir) msg = r.dir === 'less' ? 'Забагато! Порахуй ще раз.' : 'Замало! Порахуй ще раз.';
+    else if (r.near) msg = 'Майже! Ти вже близько.';
+    else msg = pick(VOICE.riddleWrong);
+    if (this.tries === 1) msg += ' Підказка: ' + j.h;
+    else if (this.tries >= 3) msg += ` Починається на «${first}».`;
+    fb.textContent = msg;
+    input.select();
+  },
+
   onMore() {
     if (this.plan && this.plan.type === 'joke') {
       if (this.current && this.current.k === 'riddle' && !this.revealed) {
         this.revealed = true;
+        Voice.stop();
+        if (this.ui) { this.ui.input.disabled = true; this.ui.send.disabled = true; this.ui.mic.disabled = true; this.ui.fb.textContent = ''; }
         $('bonus-body').querySelector('.joke-answer').hidden = false;
         $('bonus-more').textContent = '🎤 Ще одне';
         SFX.buy();
@@ -1892,6 +2052,7 @@ const VOICE = {
     3: ['Міряємо все, що не втекло.', 'Гривня до гривні — буде касочка.', 'Сантиметр — штука серйозна.'],
     4: ['Круг — він і в Африці круг.', 'У замку все гарне, а найбільше кути.', 'Фігури! Скажи ж, цікаво?']
   },
+  riddleWrong: ['Хм, не те. Але думаєш ти гарно!', 'Ні-ні. Подумай ще, пташеня.', 'Ой, не вгадав. Бува й гірше!', 'Не-а. Але я не здаюсь, і ти не здавайся.'],
   winLine: ['Ото ж! Рівень пройдено.', 'Нарешті! Я вже ледь не задрімала. Жартую.', 'Красиво зробив. Аж пір’я їжиться.'],
   bonusBack: ['Гарна гра! А тепер — що далі?', 'Ну, розім’ялись. Продовжуємо?'],
   mapBack: ['Обирай країну. Я не поспішаю.', 'Куди тепер? Усі дороги — до зірочок.'],
