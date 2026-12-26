@@ -3116,6 +3116,44 @@ function flyStar(fromEl, n, icon) {
 
 
 /* ==========================================================
+   ТЕМИ ОФОРМЛЕННЯ. Перемикач — кнопка у правому верхньому куті (по колу).
+   Нова тема: додайте блок :root[data-theme="id"] у style.css і рядок у THEMES.
+   Вибір зберігається окремо від прогресу (ключ math-owl-theme) — це налаштування пристрою.
+   ========================================================== */
+const THEMES = [
+  { id: 'light',  icon: '☀️', title: 'Світла',  color: '#2f6fed' },
+  { id: 'night',  icon: '🌙', title: 'Нічна',   color: '#141a33' },
+  { id: 'forest', icon: '🌲', title: 'Лісова',  color: '#16251f' }
+];
+let themeId = 'light';
+
+function applyTheme(id, announce) {
+  const th = THEMES.find((t) => t.id === id) || THEMES[0];
+  themeId = th.id;
+  if (th.id === 'light') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', th.id);
+  try { localStorage.setItem('math-owl-theme', th.id); } catch (e) { /* приватний режим */ }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', th.color);
+  const next = THEMES[(THEMES.indexOf(th) + 1) % THEMES.length];
+  const b = $('btn-theme');
+  b.textContent = th.icon;
+  b.title = `Тема: ${th.title}. Натисни — буде ${next.title.toLowerCase()}`;
+  b.setAttribute('aria-label', b.title);
+  Hooks.emit('theme:changed', { id: th.id });
+}
+
+function initTheme() {
+  let saved = 'light';
+  try { saved = localStorage.getItem('math-owl-theme') || 'light'; } catch (e) { /* ignore */ }
+  applyTheme(saved, false);
+  $('btn-theme').addEventListener('click', () => {
+    SFX.click();
+    applyTheme(THEMES[(THEMES.findIndex((t) => t.id === themeId) + 1) % THEMES.length].id, true);
+  });
+}
+
+/* ==========================================================
    ІНТЕРФЕЙС: екрани, вікна, верхня панель, персонаж на екрані
    ========================================================== */
 function say(text) {
@@ -4015,6 +4053,7 @@ function init() {
   initShop();
   initStatus();
   initProgressUI();
+  initTheme();
   renderNav();
   $('btn-sound').setAttribute('aria-pressed', String(G.soundOn));
   $('btn-sound').textContent = G.soundOn ? '🔊' : '🔇';
