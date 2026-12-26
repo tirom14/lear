@@ -1002,3 +1002,13 @@ body.has-crown .acc-crown { display: inline; }
 :root[data-theme="night"] .st-num, :root[data-theme="forest"] .st-num { color: #ffd966; }
 :root[data-theme="night"] .riddle-input:disabled, :root[data-theme="forest"] .riddle-input:disabled { background: var(--surf-grey); }
 :root[data-theme="night"] .hint-text, :root[data-theme="forest"] .hint-text { color: #ffb066; }
+
+/* Згортання дерева в «Успіхах» */
+.st-head { list-style: none; }
+.st-head::-webkit-details-marker { display: none; }
+summary.st-head::before { content: "▶"; display: inline-block; width: 26px; font-size: 18px; color: var(--brand-text); transition: transform .15s; }
+details[open] > summary.st-head::before { transform: rotate(90deg); }
+div.st-head { padding-left: 26px; }
+.st-treehead { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.st-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+.st-tools .mini-btn { min-height: 44px; font-size: 18px; }

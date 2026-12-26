@@ -3874,11 +3874,21 @@ function elx(tag, cls, text) {
   return e;
 }
 
+/* Які гілки розгорнуті (пам'ятаємо, поки гра відкрита): null — ще не вибирали */
+let statusOpen = null;
+
 function statusNode(n, openIds) {
   const st = nodeStats(n.id);
   const kids = childrenOf(n.id);
   const box = elx(kids.length ? 'details' : 'div', 'st-node');
+  box.dataset.id = n.id;
   if (kids.length && openIds.includes(n.id)) box.open = true;
+  if (kids.length) {
+    box.addEventListener('toggle', () => {
+      if (!statusOpen) statusOpen = new Set();
+      if (box.open) statusOpen.add(n.id); else statusOpen.delete(n.id);
+    });
+  }
   const head = elx(kids.length ? 'summary' : 'div', 'st-head');
   head.appendChild(elx('span', 'st-title', `${n.icon} ${n.title}`));
   const bar = elx('span', 'st-bar'); const fill = elx('i'); fill.style.width = (st.max ? Math.round(100 * st.stars / st.max) : 0) + '%'; bar.appendChild(fill);
@@ -3941,8 +3951,23 @@ function renderStatus() {
   body.appendChild(totalBox);
 
   /* дерево */
-  body.appendChild(elx('h3', 'st-h', 'За напрямами'));
-  const openIds = ancestorsOf(G.level && NODES[G.level] ? G.level : G.nav).map((n) => n.id);
+  const treeHead = elx('div', 'st-treehead');
+  treeHead.appendChild(elx('h3', 'st-h', 'За напрямами'));
+  const mk = (label, open) => {
+    const b = elx('button', 'mini-btn', label);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      SFX.click();
+      body.querySelectorAll('details.st-node').forEach((d) => { d.open = open; });   // подія toggle оновить statusOpen
+    });
+    return b;
+  };
+  const tools = elx('div', 'st-tools');
+  tools.appendChild(mk('➖ Згорнути все', false));
+  tools.appendChild(mk('➕ Розгорнути все', true));
+  treeHead.appendChild(tools);
+  body.appendChild(treeHead);
+  const openIds = statusOpen ? [...statusOpen] : ancestorsOf(G.level && NODES[G.level] ? G.level : G.nav).map((n) => n.id);
   const tree = elx('div', 'st-tree');
   childrenOf(ROOT_ID).forEach((n) => tree.appendChild(statusNode(n, openIds)));
   body.appendChild(tree);
