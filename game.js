@@ -1,15 +1,8 @@
 'use strict';
 
-/* ==========================================================
-   ЧАСТИНА A: загальні функції + рівень 1 («Числовий ліс»)
-   + рівень 2 («Терези порівняння»)
 
-   Кожен рівень має 20 підрівнів × 10 завдань. Складність задає
-   число t від 0 до 1: t = (підрівень − 1 + номер завдання / 10) / 20.
-   Тобто кожен наступний підрівень трохи складніший (приблизно на 5%),
-   а всередині підрівня завдання теж ідуть від легших до складніших.
-   ========================================================== */
-
+/* Спільні допоміжні функції та візуальні помічники для генераторів завдань.
+   Складність задає число t від 0 до 1: t = (підрівень − 1 + номер завдання / 10) / 20. */
 /* ---------- Загальні допоміжні функції ---------- */
 const $ = (id) => document.getElementById(id);
 const rnd = (a, b) => Math.floor(Math.random() * (b - a + 1)) + a;
@@ -89,6 +82,794 @@ function numOptions(correct, o) {
   while (set.size < count && guard++ < 80) set.add(rnd(lo, hi));
   return [...set].sort((a, b) => a - b).map((v) => ({ label: v + unit, value: String(v) }));
 }
+
+
+/* ==========================================================
+   РЕЄСТР ВМІСТУ ГРИ
+
+   Усе, що є в грі, — це дерево вузлів будь-якої глибини:
+     Початок
+      ├─ 🏫 Школа ─ 1 клас ─ 🔢 Математика ─ [розділи-країни]
+      ├─ 🎨 Хобі  ─ ♟️ Шахи ─ тема ─ підтема ─ [розділи]
+      └─ 🎈 Для цікавості …
+   Листок дерева — «розділ» (course): 20 підрівнів × 10 завдань.
+   Усе інше — «групи» (area, клас, предмет, напрям, тема, підтема…).
+
+   Нове додається окремими файлами й не вимагає змін у ядрі:
+     src/catalog/*.js     — групи (registerNode)
+     src/courses/*.js     — розділи (registerCourse)
+     src/characters/*.js  — персонажі-помічники (registerCharacter)
+     src/extras/*.js      — досягнення, вікові групи, інтеграції
+
+   ПРАВИЛА СУМІСНОСТІ (щоб ніколи не втрачати прогрес):
+   • id вузла, розділу, аксесуара, персонажа, значка — назавжди.
+     Не перейменовувати й не видаляти; ховати через hidden: true.
+   • Нове тільки додається. Збереження читається з усіма версіями.
+   ========================================================== */
+
+/* ---------- Предмети (довідник назв для шкільних класів) ---------- */
+const SUBJECTS = {};
+const SUBJECT_LIST = [];
+function registerSubject(def) {
+  if (!def || !def.id) { console.error('registerSubject: потрібен id'); return; }
+  if (SUBJECTS[def.id]) { Object.assign(SUBJECTS[def.id], def); return; }
+  SUBJECTS[def.id] = Object.assign({ title: def.id, icon: '📘', intro: [], tips: [] }, def);
+  SUBJECT_LIST.push(def.id);
+}
+[
+  { id: 'math',      title: 'Математика',        icon: '🔢' },
+  { id: 'ukrainian', title: 'Українська мова',   icon: '📖' },
+  { id: 'english',   title: 'Англійська мова',   icon: '🔤' },
+  { id: 'logic',     title: 'Логіка',            icon: '🧩' },
+  { id: 'nature',    title: 'Я і довкілля',      icon: '🌿' },
+  { id: 'geography', title: 'Географія',         icon: '🌍' },
+  { id: 'biology',   title: 'Біологія',          icon: '🧬' },
+  { id: 'physics',   title: 'Фізика',            icon: '⚛️' },
+  { id: 'chemistry', title: 'Хімія',             icon: '🧪' },
+  { id: 'history',   title: 'Історія',           icon: '🏛️' },
+  { id: 'literature',title: 'Література',        icon: '📚' },
+  { id: 'informatics', title: 'Інформатика',     icon: '💻' },
+  { id: 'art',       title: 'Мистецтво',         icon: '🎨' },
+  { id: 'music',     title: 'Музика',            icon: '🎵' },
+  { id: 'finance',   title: 'Фінансова грамотність', icon: '💰' }
+].forEach(registerSubject);
+
+/* ==========================================================
+   ДЕРЕВО ВУЗЛІВ
+   ========================================================== */
+const ROOT_ID = 'root';
+const NODES = {};
+const NODE_LIST = [];
+const COURSES = [];           // лише листки-розділи, у порядку реєстрації
+const COURSE_BY_ID = NODES;   // розділи теж лежать у NODES (kind: 'course')
+const COURSE_COLORS = ['green', 'orange', 'brand', 'purple', 'pink', 'teal', 'red'];
+const ID_PATTERN = /^[a-z0-9_-]+$/i;
+
+function addNode(n) {
+  n.seq = NODE_LIST.length;
+  NODES[n.id] = n;
+  NODE_LIST.push(n);
+}
+addNode({ id: ROOT_ID, kind: 'group', title: 'Початок', icon: '🏠', color: 'brand', desc: '', parent: null, order: 0 });
+
+/* Група: { id, parent, title, icon, color, desc, order, hidden,
+            wallet: true   — тут починається окремий «гаманець» (клас, хобі…),
+            grade: 1..12   — для вузлів класів (потрібен для вікової групи),
+            items: [ … аксесуари ] } */
+function registerNode(def) {
+  const bad = (m) => { console.error(`registerNode(${def && def.id}): ${m}`); return false; };
+  if (!def || typeof def.id !== 'string' || !ID_PATTERN.test(def.id)) return bad('потрібен id (латиниця)');
+  if (NODES[def.id]) return bad('такий id уже є');
+  if (def && def.parent === 'hobby' && def.wallet === undefined) def = Object.assign({}, def, { wallet: true });   // кожне хобі — свій гаманець
+  addNode(Object.assign({ kind: 'group', parent: ROOT_ID, icon: '📁', color: 'brand', desc: '', order: 0, hidden: false, items: [] }, def, { kind: 'group' }));
+  return true;
+}
+
+/* Шкільні вузли створюються самі: grade + subject → «Школа › N клас › Предмет» */
+function ensureSchoolNodes(grade, subject) {
+  if (!NODES.school) registerNode({ id: 'school', title: 'Школа', icon: '🏫', color: 'brand', order: 1, desc: 'Шкільні предмети' });
+  const gid = `school-${grade}`;
+  if (!NODES[gid]) registerNode({ id: gid, parent: 'school', title: `${grade} клас`, icon: '🎒', color: 'brand', order: grade, grade, wallet: true });
+  const sid = `${gid}-${subject}`;
+  if (!NODES[sid]) {
+    if (!SUBJECTS[subject]) registerSubject({ id: subject, title: subject });
+    const sj = SUBJECTS[subject];
+    registerNode({ id: sid, parent: gid, title: sj.title, icon: sj.icon, color: 'brand', order: SUBJECT_LIST.indexOf(subject), subject, desc: '' });
+  }
+  return sid;
+}
+
+/* Розділ (листок): { id, parent | (grade + subject), title, icon, color, desc, order,
+     intro: [], tips: [],  task: (t) => завдання,  items: [], hidden } */
+function registerCourse(def) {
+  const bad = (m) => { console.error(`registerCourse(${def && def.id}): ${m}`); return false; };
+  if (!def || typeof def.id !== 'string' || !ID_PATTERN.test(def.id)) return bad('потрібен id (латиниця)');
+  if (NODES[def.id]) return bad('такий id уже є');
+  if (typeof def.task !== 'function' && !def.lazy) return bad('потрібна функція task(t) або lazy (файл із завданнями)');
+  if (!def.title) return bad('потрібен title');
+  let parent = def.parent;
+  if (!parent) {
+    if (!(Number.isInteger(def.grade) && def.grade >= 1 && def.grade <= 12 && def.subject)) return bad('потрібен parent або grade (1–12) + subject');
+    parent = ensureSchoolNodes(def.grade, def.subject);
+  }
+  if (parent === 'hobby' && def.wallet === undefined) def = Object.assign({}, def, { wallet: true });
+  const c = Object.assign({ icon: '⭐', color: 'brand', desc: '', intro: [], tips: [], items: [], hidden: false, order: 0 }, def, { kind: 'course', parent });
+  /* розмір розділу: за замовчуванням 20×10, але кожен розділ може мати свої числа */
+  ['subs', 'tasksPerSub', 'seenCap'].forEach((k) => {
+    if (c[k] !== undefined && !(Number.isInteger(c[k]) && c[k] >= 1)) { console.warn(`registerCourse(${c.id}): ${k} має бути цілим ≥ 1 — беру типове`); delete c[k]; }
+  });
+  addNode(c);
+  COURSES.push(c);
+  return true;
+}
+
+/* ---------- Розмір розділу (без жорстких лімітів) ---------- */
+const DEFAULT_SUBS = 20;          // підрівнів у розділі (можна свій: subs:50)
+const DEFAULT_TASKS = 10;         // завдань у підрівні (можна свій: tasksPerSub:15)
+const DEFAULT_SEEN_CAP = 160;     // скільки останніх завдань пам'ятаємо (можна свій: seenCap:400)
+const DEFAULT_NEED_STEP = 1.5;    // скільки зірок на підрівень потрібно, щоб відкривати далі (needStep)
+const subsOf = (id) => (NODES[id] && NODES[id].subs) || DEFAULT_SUBS;
+const tasksOf = (id) => (NODES[id] && NODES[id].tasksPerSub) || DEFAULT_TASKS;
+const seenCapOf = (id) => (NODES[id] && NODES[id].seenCap) || DEFAULT_SEEN_CAP;
+/* Скільки зірочок у розділі треба, щоб відкрити підрівень k */
+const subNeed = (id, k) => {
+  const step = NODES[id] && typeof NODES[id].needStep === 'number' ? NODES[id].needStep : DEFAULT_NEED_STEP;
+  return k <= 1 ? 0 : Math.floor((k - 1) * step);
+};
+
+/* ---------- Ліниве завантаження завдань ----------
+   Розділ може не містити task(), а мати lazy:true (файл chunks/<id>.js) або lazy:'шлях/до/файлу.js'.
+   Файл-«шматок» викликає provideTasks('<id>', функціяЗавдань). Гра підвантажує його, коли дитина
+   натискає на підрівень. Метадані розділу (назва, ціна аксесуарів) лишаються в основному файлі. */
+const CHUNK_DIR = 'chunks/';
+const chunkLoads = {};
+function provideTasks(id, fn) {
+  if (NODES[id] && NODES[id].kind === 'course' && typeof fn === 'function') NODES[id].task = fn;
+  else console.error(`provideTasks(${id}): невідомий розділ або не функція`);
+}
+function loadCourse(id) {
+  const n = NODES[id];
+  if (!n || typeof n.task === 'function') return Promise.resolve(true);
+  if (!n.lazy) return Promise.reject(new Error('немає завдань: ' + id));
+  if (chunkLoads[id]) return chunkLoads[id];
+  const src = typeof n.lazy === 'string' ? n.lazy : CHUNK_DIR + id + '.js';
+  chunkLoads[id] = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = () => (typeof n.task === 'function' ? resolve(true) : (delete chunkLoads[id], reject(new Error('файл не передав завдань: ' + src))));
+    s.onerror = () => { delete chunkLoads[id]; reject(new Error('не вдалося завантажити ' + src)); };
+    document.head.appendChild(s);
+  });
+  return chunkLoads[id];
+}
+
+/* ---------- Зв'язки дерева (будуються в finalizeRegistry) ---------- */
+function rebuildTree() {
+  NODE_LIST.forEach((n) => { n.children = []; });
+  NODE_LIST.forEach((n) => {
+    if (n.id === ROOT_ID) return;
+    const p = NODES[n.parent];
+    if (!p || p.kind !== 'group') { console.error(`Вузол ${n.id}: батька «${n.parent}» не знайдено`); return; }
+    p.children.push(n);
+  });
+  NODE_LIST.forEach((n) => n.children.sort((a, b) => (a.order || 0) - (b.order || 0) || a.seq - b.seq));
+}
+
+/* Чи є в гілці хоч один відкритий розділ */
+function hasContent(n) {
+  if (n.hidden) return false;
+  if (n.kind === 'course') return true;
+  return n.children.some(hasContent);
+}
+const childrenOf = (id) => (NODES[id] ? NODES[id].children.filter(hasContent) : []);
+function ancestorsOf(id) {                    // [root, …, вузол]
+  const out = [];
+  for (let n = NODES[id], guard = 0; n && guard < 50; n = NODES[n.parent], guard++) out.unshift(n);
+  return out;
+}
+function coursesUnder(id) {
+  const n = NODES[id];
+  if (!n) return [];
+  if (n.kind === 'course') return n.hidden ? [] : [n];
+  return n.children.reduce((a, c) => a.concat(coursesUnder(c.id)), []);
+}
+const courseTitle = (id) => (NODES[id] ? `${NODES[id].icon} ${NODES[id].title}` : id);
+const nodeLabel = courseTitle;
+
+/* Репліки помічника: розділ → предмет → загальні */
+function courseLines(id, kind, fallback) {
+  const c = NODES[id];
+  if (c && c[kind] && c[kind].length) return c[kind];
+  const s = c && c.subject && SUBJECTS[c.subject];
+  if (s && s[kind] && s[kind].length) return s[kind];
+  const up = c && NODES[c.parent];
+  if (up && up.subject && SUBJECTS[up.subject] && SUBJECTS[up.subject][kind] && SUBJECTS[up.subject][kind].length) return SUBJECTS[up.subject][kind];
+  return fallback;
+}
+
+/* ==========================================================
+   ВІКОВІ ГРУПИ: валюта, звання, видимість нагород.
+   match: { grades: [1,2,3,4] } або { nodes: ['hobby-chess'] }
+   ========================================================== */
+const BANDS = [];
+function registerBand(def) {
+  if (!def || !def.id) { console.error('registerBand: потрібен id'); return; }
+  BANDS.push(Object.assign({
+    title: def.id, currency: { icon: '⭐', name: 'зірочки' }, match: {}, ranks: [],
+    fallback: false
+  }, def));
+}
+registerBand({
+  id: 'junior', title: 'Молодші класи (1–4)', match: { grades: [1, 2, 3, 4] },
+  currency: { icon: '⭐', name: 'зірочки' },
+  ranks: [{ pct: 0, title: 'Малюк-дослідник' }, { pct: 8, title: 'Допитливий' }, { pct: 25, title: 'Знавець' }, { pct: 55, title: 'Майстер' }, { pct: 85, title: 'Чемпіон' }]
+});
+registerBand({
+  id: 'middle', title: 'Середні класи (5–8)', match: { grades: [5, 6, 7, 8] },
+  currency: { icon: '💎', name: 'кристали' },
+  ranks: [{ pct: 0, title: 'Новачок' }, { pct: 8, title: 'Шукач' }, { pct: 25, title: 'Знавець' }, { pct: 55, title: 'Експерт' }, { pct: 85, title: 'Легенда' }]
+});
+registerBand({
+  id: 'senior', title: 'Старші класи (9–12)', match: { grades: [9, 10, 11, 12] },
+  currency: { icon: '🏅', name: 'бали' },
+  ranks: [{ pct: 0, title: 'Початківець' }, { pct: 8, title: 'Практик' }, { pct: 25, title: 'Спеціаліст' }, { pct: 55, title: 'Експерт' }, { pct: 85, title: 'Майстер' }]
+});
+registerBand({
+  id: 'free', title: 'Хобі та цікавинки', fallback: true,
+  currency: { icon: '🎈', name: 'бонуси' },
+  ranks: [{ pct: 0, title: 'Мандрівник' }, { pct: 8, title: 'Дослідник' }, { pct: 25, title: 'Знавець' }, { pct: 55, title: 'Майстер' }, { pct: 85, title: 'Гуру' }]
+});
+
+function bandOf(id) {
+  const chain = ancestorsOf(id);
+  const b = BANDS.find((band) => !band.fallback && chain.some((n) =>
+    (band.match.nodes && band.match.nodes.includes(n.id)) || (band.match.grades && band.match.grades.includes(n.grade))));
+  return b || BANDS.find((x) => x.fallback) || BANDS[0];
+}
+
+/* ==========================================================
+   ГАМАНЦІ: нагороди накопичуються окремо для кожного класу/хобі
+   (найближчий предок із wallet: true).
+   ========================================================== */
+function walletNodeOf(id) {
+  const chain = ancestorsOf(id);
+  for (let i = chain.length - 1; i >= 0; i--) if (chain[i].wallet) return chain[i].id;
+  return ROOT_ID;
+}
+const currencyOf = (walletId) => bandOf(walletId).currency;
+
+/* ==========================================================
+   АКСЕСУАРИ
+   item: { id, slot, icon, name, price, need, line, svg?, scope?, wallet?, bands? }
+   scope — вузол дерева (розділ, предмет, клас…) або 'all': звідки рахуються зірочки для відкриття.
+   ========================================================== */
+const ITEMS = [];
+const ITEM_BY_ID = {};
+const SLOTS = {};
+let ALL_ITEMS = [];
+
+/* ==========================================================
+   ПЕРСОНАЖІ-ПОМІЧНИКИ
+   { id, name: {nom,gen,dat,acc,ins}, icon, svg, slotTransforms, voice, stages, bands }
+   Малюнок будується на спільній сітці 200×250 (очі ~ y82, шия ~ y134),
+   тому аксесуари підходять усім персонажам.
+   ========================================================== */
+const CHARACTERS = [];
+const CHARACTER_BY_ID = {};
+function registerCharacter(def) {
+  if (!def || !ID_PATTERN.test(def.id || '') || CHARACTER_BY_ID[def.id]) { console.error('registerCharacter: поганий або повторний id', def && def.id); return; }
+  const ch = Object.assign({ icon: '🙂', slotTransforms: {}, voice: {}, stages: [{ at: 0, id: 'base', title: def.name ? def.name.nom : def.id, scale: 1 }], bands: null }, def);
+  ch.stages.sort((a, b) => a.at - b.at);
+  CHARACTERS.push(ch);
+  CHARACTER_BY_ID[ch.id] = ch;
+}
+
+/* ==========================================================
+   ДОСЯГНЕННЯ (значки): { id, title, icon, desc, check(S) → boolean, reward? }
+   ========================================================== */
+const ACHIEVEMENTS = [];
+function registerAchievement(def) {
+  if (!def || !ID_PATTERN.test(def.id || '') || ACHIEVEMENTS.some((a) => a.id === def.id)) { console.error('registerAchievement: поганий або повторний id', def && def.id); return; }
+  ACHIEVEMENTS.push(Object.assign({ icon: '🏅', desc: '', check: () => false }, def));
+}
+
+/* ==========================================================
+   ПОДІЇ (хуки) — точки підключення зовнішніх джерел.
+   Події: 'sublevel:done', 'course:started', 'badge:earned', 'item:bought',
+          'streak:updated', 'character:changed', 'stage:changed'.
+   За замовчуванням нічого зовнішнього не викликається: гра працює офлайн.
+   ========================================================== */
+const Hooks = {
+  list: {},
+  on(evt, fn) { (this.list[evt] = this.list[evt] || []).push(fn); },
+  emit(evt, data) {
+    (this.list[evt] || []).forEach((fn) => {
+      try { const r = fn(data); if (r && r.catch) r.catch(() => {}); } catch (e) { /* зовнішній код не повинен ламати гру */ }
+    });
+  }
+};
+const INTEGRATIONS = [];
+/* { id, on: { 'sublevel:done': (data) => … }, message: (ctx) => string | Promise<string> | null } */
+function registerIntegration(def) {
+  if (!def || !def.id) return;
+  INTEGRATIONS.push(def);
+  Object.keys(def.on || {}).forEach((evt) => Hooks.on(evt, def.on[evt]));
+}
+/* Повідомлення від зовнішнього джерела (напр., від батьків): перше непорожнє */
+async function externalMessage(ctx) {
+  for (const it of INTEGRATIONS) {
+    if (typeof it.message !== 'function') continue;
+    try { const m = await it.message(ctx); if (m) return String(m); } catch (e) { /* ігноруємо */ }
+  }
+  return null;
+}
+
+/* ==========================================================
+   ФІНАЛІЗАЦІЯ (викликається один раз перед стартом)
+   ========================================================== */
+function finalizeRegistry() {
+  rebuildTree();
+  ITEMS.length = 0;
+  NODE_LIST.forEach((n) => {
+    (n.items || []).forEach((it) => {
+      if (ITEMS.some((x) => x.id === it.id)) { console.error('Дублікат аксесуара: ' + it.id); return; }
+      ITEMS.push(Object.assign({ scope: n.id, need: 0, price: 10, slot: 'head', icon: '🎁', name: it.id, line: '' }, it));
+    });
+  });
+  Object.keys(ITEM_BY_ID).forEach((k) => delete ITEM_BY_ID[k]);
+  Object.keys(SLOTS).forEach((k) => delete SLOTS[k]);
+  ITEMS.forEach((it) => {
+    ITEM_BY_ID[it.id] = it;
+    (SLOTS[it.slot] = SLOTS[it.slot] || []).push(it.id);
+  });
+  ALL_ITEMS = ITEMS.map((it) => it.id);
+}
+
+/* ---------- Підрахунки по дереву ---------- */
+function scopeCourses(scope) {
+  if (scope === 'all') return COURSES.filter((c) => !c.hidden);
+  return coursesUnder(scope);
+}
+const scopeStars = (scope) => scopeCourses(scope).reduce((s, c) => s + levelStars(c.id), 0);
+const scopeMax = (scope) => scopeCourses(scope).reduce((s, c) => s + subsOf(c.id) * 3, 0);
+function scopeTitle(scope) {
+  if (scope === 'all') return '🌟 Усі розділи';
+  return NODES[scope] ? courseTitle(scope) : scope;
+}
+
+/* Підсумок за вузлом: зірки, максимум, пройдено підрівнів, зароблено нагород */
+function nodeStats(id) {
+  const cs = scopeCourses(id);
+  let stars = 0, done = 0, earned = 0, max = 0, total = 0;
+  cs.forEach((c) => {
+    max += subsOf(c.id) * 3;
+    total += subsOf(c.id);
+    stars += levelStars(c.id);
+    done += Object.keys(progOf(c.id)).filter((k) => G.prog[c.id][k] > 0).length;
+    earned += G.earned[c.id] || 0;
+  });
+  return { stars, max, done, total, earned, courses: cs.length };
+}
+
+/* ---------- Вибір завдання без повторів ---------- */
+function makeTask(courseId, sub, i, seen) {
+  const t = clamp((sub - 1 + i / tasksOf(courseId)) / subsOf(courseId), 0, 0.999);
+  const maker = NODES[courseId].task;
+  if (typeof maker !== 'function') throw new Error('завдання розділу ще не завантажено');
+  let task, tries = 0;
+  do { task = maker(t); tries++; } while (seen.has(task.key) && tries < 80);
+  task.repeat = seen.has(task.key);
+  seen.delete(task.key);
+  seen.add(task.key);
+  return task;
+}
+
+/* ---------- Перевірки (у консолі браузера: validateCourses(10), validateCatalog()) ---------- */
+function validateCatalog() {
+  const p = [];
+  NODE_LIST.forEach((n) => {
+    if (n.id !== ROOT_ID && !(NODES[n.parent] && NODES[n.parent].kind === 'group')) p.push(`${n.id}: немає батьківської групи «${n.parent}»`);
+    if (n.kind === 'group' && n.id !== ROOT_ID && !n.children.length && !n.hidden && !n.placeholder) p.push(`${n.id}: порожня група`);
+    if (n.color && !COURSE_COLORS.includes(n.color)) p.push(`${n.id}: невідомий колір ${n.color}`);
+  });
+  ITEMS.forEach((it) => {
+    if (it.scope !== 'all' && !NODES[it.scope]) p.push(`аксесуар ${it.id}: невідомий scope ${it.scope}`);
+    if (!it.svg && !document.querySelector('.acc-' + it.id) && !(CHARACTERS[0] && CHARACTERS[0].svg && CHARACTERS[0].svg.includes('acc-' + it.id))) { /* малюнок може бути вбудований у index.html */ }
+  });
+  return p;
+}
+
+/* Для lazy-розділів спершу: await loadAllCourses() */
+function loadAllCourses() { return Promise.all(COURSES.map((c) => loadCourse(c.id))); }
+
+function validateCourses(runs) {
+  const problems = [];
+  COURSES.forEach((c) => {
+    if (typeof c.task !== 'function') { problems.push(`${c.id}: завдання не завантажено (lazy) — спершу await loadAllCourses()`); return; }
+    for (let r = 0; r < (runs || 1); r++) {
+      const seen = new Set();
+      for (let sub = 1; sub <= subsOf(c.id); sub++) {
+        for (let i = 0; i < tasksOf(c.id); i++) {
+          let t;
+          try { t = makeTask(c.id, sub, i, seen); } catch (e) { problems.push(`${c.id} ${sub}/${i}: ${e.message}`); continue; }
+          const vals = t.options.map((o) => String(o.value));
+          if (!t.text || !t.key || !t.hintText) problems.push(`${c.id} ${sub}/${i}: немає text/key/hintText`);
+          if (!vals.includes(String(t.correct))) problems.push(`${c.id} ${sub}/${i}: правильної відповіді немає серед варіантів`);
+          if (new Set(vals).size !== vals.length) problems.push(`${c.id} ${sub}/${i}: варіанти повторюються`);
+          if (t.repeat) problems.push(`${c.id} ${sub}/${i}: повтор завдання`);
+        }
+      }
+    }
+  });
+  return problems;
+}
+
+/* ==========================================================
+   ВЕРХНІ РОЗДІЛИ ДЕРЕВА (області). Порожні області в грі не показуються.
+   «Школа» створюється автоматично, коли з'являється розділ з grade + subject.
+   Хобі та цікавинки: у групу 'hobby' (або 'extra') додавайте скільки завгодно тем, а в кожну — скільки
+   завгодно підтем будь-якої глибини; назви й id довільні. Кожна тема 1-го рівня під 'hobby' отримує
+   свій гаманець автоматично (wallet:false — вимкнути). Файли можна класти в підпапки: src/catalog/<будь-що>/*.js.
+     registerNode({ id: 'моя-тема',   parent: 'hobby',    title: '…', icon: '…', color: 'purple' });
+     registerNode({ id: 'моя-підтема', parent: 'моя-тема', title: '…', icon: '…' });   // і так далі вглиб
+     registerCourse({ id: 'мій-розділ', parent: 'моя-підтема', title: '…', task: …, subs: 20, tasksPerSub: 10 });
+   ========================================================== */
+registerNode({ id: 'hobby', placeholder: true, title: 'Хобі', icon: '🎨', color: 'pink', order: 2, desc: 'Те, що подобається' });
+registerNode({ id: 'extra', placeholder: true, title: 'Для цікавості', icon: '🎈', color: 'teal', order: 3, desc: 'Поза шкільною програмою', wallet: true });
+
+/* ==========================================================
+   РІВЕНЬ 4 — «Геометричний замок»
+   ========================================================== */
+const PALETTES = [
+  ['#ff8a65', '#d84315'], ['#64b5f6', '#1565c0'], ['#81c784', '#2e7d32'],
+  ['#ffd54f', '#f9a825'], ['#ba68c8', '#7b1fa2'], ['#4dd0e1', '#00838f']
+];
+/* Постійні кольори для сцен із підрахунком */
+const TYPE_COLOR = { triangle: 0, square: 1, rectangle: 2, circle: 3 };
+
+function flatInner(key, o) {
+  o = o || {};
+  const col = PALETTES[o.col === undefined ? TYPE_COLOR[key] : o.col];
+  const st = `fill="${col[0]}" stroke="${col[1]}" stroke-width="4" stroke-linejoin="round"`;
+  let body;
+  if (key === 'triangle') body = o.right
+    ? `<polygon points="14,84 14,16 86,84" ${st}/>`
+    : `<polygon points="50,12 90,86 10,86" ${st}/>`;
+  else if (key === 'square') body = (o.rot === 45)
+    ? `<rect x="26" y="26" width="48" height="48" rx="3" ${st}/>`
+    : `<rect x="18" y="18" width="64" height="64" rx="3" ${st}/>`;
+  else if (key === 'rectangle') body = `<rect x="6" y="28" width="88" height="44" rx="3" ${st}/>`;
+  else body = `<circle cx="50" cy="50" r="38" ${st}/>`;
+  const rot = o.rot || 0;
+  return rot ? `<g transform="rotate(${rot} 50 50)">${body}</g>` : body;
+}
+
+const SOLID_DRAW = {
+  cube: '<polygon points="50,8 90,28 50,48 10,28" fill="#90caf9" stroke="#1565c0" stroke-width="3" stroke-linejoin="round"/>' +
+        '<polygon points="10,28 50,48 50,92 10,72" fill="#42a5f5" stroke="#1565c0" stroke-width="3" stroke-linejoin="round"/>' +
+        '<polygon points="90,28 50,48 50,92 90,72" fill="#1e88e5" stroke="#1565c0" stroke-width="3" stroke-linejoin="round"/>',
+  sphere: '<circle cx="50" cy="50" r="38" fill="#ef5350" stroke="#c62828" stroke-width="3"/>' +
+          '<ellipse cx="37" cy="34" rx="10" ry="7" fill="#fff" opacity=".55" transform="rotate(-30 37 34)"/>',
+  cylinder: '<path d="M18 26 V74 A32 12 0 0 0 82 74 V26 Z" fill="#ba68c8" stroke="#7b1fa2" stroke-width="3" stroke-linejoin="round"/>' +
+            '<ellipse cx="50" cy="26" rx="32" ry="12" fill="#e1bee7" stroke="#7b1fa2" stroke-width="3"/>'
+};
+
+const SHAPES = {
+  triangle:  { name: 'трикутник',   gen: 'трикутника',   hint: 'У нього 3 кути і 3 сторони.',    emoji: '🔺', flat: true,  sides: 3, corners: 3 },
+  square:    { name: 'квадрат',     gen: 'квадрата',     hint: 'Усі 4 сторони однакові.',         emoji: '🟦', flat: true,  sides: 4, corners: 4 },
+  rectangle: { name: 'прямокутник', gen: 'прямокутника', hint: 'Є 4 кути. Дві сторони довші.',    emoji: '🚪', flat: true,  sides: 4, corners: 4 },
+  circle:    { name: 'круг',        gen: 'круга',        hint: 'Він круглий. Кутів немає.',       emoji: '🔵', flat: true,  sides: 0, corners: 0 },
+  cube:      { name: 'куб',         gen: 'куба',         hint: 'Як кубик. Усі грані — квадрати.', emoji: '🎲', flat: false },
+  sphere:    { name: 'куля',        gen: 'кулі',         hint: 'Круглий, як м’яч.',               emoji: '⚽', flat: false },
+  cylinder:  { name: 'циліндр',     gen: 'циліндра',     hint: 'Схожий на банку.',                emoji: '🥫', flat: false }
+};
+const FLAT = ['triangle', 'square', 'rectangle', 'circle'];
+const SOLID = ['cube', 'sphere', 'cylinder'];
+
+/* Випадкове «обличчя» фігури: поворот, колір, вид */
+function look(key, c) {
+  const o = { col: rnd(0, PALETTES.length - 1) };
+  if (key === 'triangle') { if (Math.random() < 0.5) o.rot = 180; if (c && c.t > 0.3 && Math.random() < 0.3) { o.right = true; o.rot = pick([0, 90, 180, 270]); } }
+  if (key === 'rectangle' && Math.random() < 0.4) o.rot = 90;
+  if (key === 'square' && c && c.t > 0.5 && Math.random() < 0.35) o.rot = 45;
+  return o;
+}
+const lookKey = (o) => `${o.col}${o.rot || 0}${o.right ? 'r' : ''}`;
+
+const HUES = [0, 50, 100, 160, 220, 280];
+function svgOf(key, o, cls) {
+  const flat = SHAPES[key].flat;
+  const inner = flat ? flatInner(key, o) : SOLID_DRAW[key];
+  const st = !flat && o && o.hue ? ` style="filter:hue-rotate(${o.hue}deg)"` : '';
+  return `<svg class="${cls}" viewBox="0 0 100 100" aria-hidden="true"${st}>${inner}</svg>`;
+}
+const nameOptions = (keys) => shuffle(keys).map((k) => ({ label: SHAPES[k].name, value: k }));
+const bigEmoji = (e) => `<span class="item big">${e}</span>`;
+
+function cIdentFlat(c) {
+  const key = pick(FLAT), o = look(key, c);
+  return {
+    key: `if_${key}_${lookKey(o)}`,
+    text: 'Яка це фігура?',
+    visual: svgOf(key, o, 'shape'),
+    options: nameOptions(FLAT),
+    correct: key,
+    hintText: SHAPES[key].hint,
+    hintVisual: bigEmoji(SHAPES[key].emoji)
+  };
+}
+
+function cIdentSolid(c) {
+  const key = pick(SOLID), hue = pick(HUES);
+  return {
+    key: `is_${key}_${hue}`,
+    text: 'Яка це фігура?',
+    visual: svgOf(key, { hue }, 'shape'),
+    options: nameOptions(SOLID),
+    correct: key,
+    hintText: SHAPES[key].hint,
+    hintVisual: bigEmoji(SHAPES[key].emoji)
+  };
+}
+
+function cFind(c) {
+  const solid = c.t > 0.3 && Math.random() < 0.35;
+  const pool = solid ? SOLID : FLAT;
+  const target = pick(pool);
+  const opts = shuffle(pool).map((k) => {
+    const o = solid ? {} : look(k, c);
+    return { html: svgOf(k, o, 'ans-svg'), value: k };
+  });
+  return {
+    key: `fd_${target}_${solid ? 's' : 'f'}_${opts.map((x) => x.value[0]).join('')}`,
+    text: `Знайди: ${SHAPES[target].name}.`,
+    visual: '',
+    options: opts,
+    correct: target,
+    hintText: SHAPES[target].hint,
+    hintVisual: bigEmoji(SHAPES[target].emoji)
+  };
+}
+
+function cSides(c) {
+  const key = pick(FLAT), what = pick(['sides', 'corners']);
+  const ans = SHAPES[key][what];
+  const o = look(key, c);
+  return {
+    key: `sc_${key}_${what}_${lookKey(o)}`,
+    text: what === 'sides' ? `Скільки сторін у ${SHAPES[key].gen}?` : `Скільки кутів у ${SHAPES[key].gen}?`,
+    visual: svgOf(key, o, 'shape'),
+    options: [0, 3, 4, 5].map((v) => ({ label: String(v), value: String(v) })),
+    correct: String(ans),
+    hintText: ans === 0 ? 'У круглої фігури немає кутів.' : 'Показуй пальчиком і рахуй.',
+    hintVisual: bigEmoji(SHAPES[key].emoji)
+  };
+}
+
+/* Предмети, схожі на фігури */
+const OBJECTS = [
+  ['🕐', 'годинник', 'circle'], ['🍪', 'печиво', 'circle'], ['🌕', 'місяць', 'circle'], ['🎯', 'мішень', 'circle'],
+  ['⚠️', 'знак', 'triangle'], ['⛺', 'намет', 'triangle'], ['🍕', 'шматок піци', 'triangle'], ['🎄', 'ялинка', 'triangle'],
+  ['🚪', 'двері', 'rectangle'], ['📱', 'телефон', 'rectangle'], ['📺', 'телевізор', 'rectangle'], ['🍫', 'шоколадка', 'rectangle'], ['🧱', 'цегла', 'rectangle'],
+  ['🧇', 'вафля', 'square'], ['🪟', 'вікно', 'square'],
+  ['🎲', 'кубик', 'cube'], ['🧊', 'крижинка', 'cube'], ['📦', 'коробка', 'cube'], ['🎁', 'подарунок', 'cube'],
+  ['⚽', 'м’яч', 'sphere'], ['🍊', 'апельсин', 'sphere'], ['🌍', 'Земля', 'sphere'], ['🎈', 'кулька', 'sphere'], ['🏀', 'баскетбол', 'sphere'],
+  ['🥫', 'консерва', 'cylinder'], ['🥁', 'барабан', 'cylinder'], ['🛢️', 'бочка', 'cylinder'], ['🔋', 'батарейка', 'cylinder']
+];
+
+function cObject(c) {
+  const [e, name, key] = pick(OBJECTS);
+  let opts;
+  if (c.t < 0.55) opts = SHAPES[key].flat ? FLAT : SOLID;
+  else opts = [key].concat(shuffle(FLAT.concat(SOLID).filter((k) => k !== key)).slice(0, 3));
+  return {
+    key: `ob_${e}`,
+    text: 'На яку фігуру схожий предмет?',
+    visual: `<div class="obj">${bigEmoji(e)}<small>${name}</small></div>`,
+    options: nameOptions(opts),
+    correct: key,
+    hintText: SHAPES[key].hint,
+    hintVisual: svgOf(key, {}, 'shape')
+  };
+}
+
+function cFlatSolid(c) {
+  const wantSolid = Math.random() < 0.5;
+  const right = pick(wantSolid ? SOLID : FLAT);
+  const wrongPool = wantSolid ? FLAT : SOLID;
+  const others = shuffle(wrongPool).slice(0, 3);
+  const keys = shuffle([right].concat(others));
+  const o = {};
+  keys.forEach((k) => { o[k] = SHAPES[k].flat ? look(k, c) : {}; });
+  return {
+    key: `fs_${wantSolid ? 's' : 'f'}_${keys.join('')}`,
+    text: wantSolid ? 'Яка фігура об’ємна?' : 'Яка фігура плоска?',
+    visual: '',
+    options: keys.map((k) => ({ html: svgOf(k, o[k], 'ans-svg'), value: k })),
+    correct: right,
+    hintText: wantSolid ? 'Об’ємну можна узяти в руки.' : 'Плоска — як малюнок на папері.',
+    hintVisual: bigEmoji(wantSolid ? '🎲' : '📄')
+  };
+}
+
+function cOdd(c) {
+  const solid = c.t > 0.6 && Math.random() < 0.3;
+  const pool = solid ? SOLID : FLAT;
+  const a = pick(pool);
+  const b = pick(pool.filter((k) => k !== a));
+  const pos = rnd(0, 3);
+  const opts = [], looks = [];
+  for (let i = 0; i < 4; i++) {
+    const k = i === pos ? b : a;
+    const o = solid ? { hue: pick(HUES) } : look(k, c);
+    looks.push(solid ? o.hue : lookKey(o));
+    opts.push({ html: svgOf(k, o, 'ans-svg'), value: String(i) });
+  }
+  return {
+    key: `od_${a}_${b}_${pos}_${looks.join('-')}`,
+    text: 'Яка фігура зайва?',
+    visual: '',
+    options: opts,
+    correct: String(pos),
+    hintText: 'Знайди ту, що не схожа на інші.',
+    hintVisual: ''
+  };
+}
+
+/* ----- сцени з підрахунком ----- */
+function sceneField(items, numbered) {
+  let s = '<svg class="field" viewBox="0 0 340 140" role="img" aria-label="Малюнок з фігурами">';
+  let n = 0;
+  items.forEach((it) => {
+    const inner = SHAPES[it.key].flat ? flatInner(it.key, { col: TYPE_COLOR[it.key], rot: it.rot }) : '';
+    s += `<g transform="translate(${it.x} ${it.y}) scale(.5)">${inner}</g>`;
+    if (numbered && it.mark) { n++; s += `<text x="${it.x + 25}" y="${it.y + 33}" text-anchor="middle" font-size="22" font-weight="800" fill="#24304a">${n}</text>`; }
+  });
+  return s + '</svg>';
+}
+
+function layout(list) {
+  const cols = 6, cw = 56, ch = 66;
+  const slots = shuffle(Array.from({ length: cols * 2 }, (_, i) => i)).slice(0, list.length);
+  return list.map((key, i) => {
+    const s = slots[i];
+    return { key, x: (s % cols) * cw + 4 + rnd(-2, 2), y: Math.floor(s / cols) * ch + 4 + rnd(-2, 2), rot: key === 'triangle' && Math.random() < 0.4 ? 180 : 0 };
+  });
+}
+
+function cCount(c) {
+  const target = pick(FLAT);
+  const n = clamp(rnd(2, 3 + Math.floor(c.t * 5)), 2, 7);
+  const others = rnd(2, 4);
+  const list = [];
+  for (let i = 0; i < n; i++) list.push(target);
+  for (let i = 0; i < others; i++) list.push(pick(FLAT.filter((k) => k !== target)));
+  const field = layout(shuffle(list));
+  const marked = field.map((it) => Object.assign({}, it, { mark: it.key === target }));
+  return {
+    key: `ct_${target}_${n}_${field.map((f) => f.x + '.' + f.y).join('')}`,
+    text: `Скільки тут: ${SHAPES[target].name === 'круг' ? 'кругів' : SHAPES[target].name === 'трикутник' ? 'трикутників' : SHAPES[target].name === 'квадрат' ? 'квадратів' : 'прямокутників'}?`,
+    visual: sceneField(field, false),
+    options: numOptions(n, { lo: 1, hi: 9 }),
+    correct: String(n),
+    hintText: 'Рахуй по одному. Нумерація допоможе.',
+    hintVisual: sceneField(marked, true),
+    hintReplace: true
+  };
+}
+
+/* Потяг: вагони — прямокутники, колеса — кола. Будиночки: квадрат + трикутник */
+function trainSVG(n) {
+  const w = 62, W = 20 + n * (w + 8);
+  let s = `<svg class="field" viewBox="0 0 ${Math.max(W, 200)} 110" role="img" aria-label="Потяг">`;
+  for (let i = 0; i < n; i++) {
+    const x = 10 + i * (w + 8);
+    s += `<rect x="${x}" y="20" width="${w}" height="46" rx="4" fill="#81c784" stroke="#2e7d32" stroke-width="3"/>`;
+    s += `<rect x="${x + 10}" y="30" width="16" height="14" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>`;
+    s += `<circle cx="${x + 16}" cy="80" r="11" fill="#ffd54f" stroke="#f9a825" stroke-width="3"/>`;
+    s += `<circle cx="${x + w - 16}" cy="80" r="11" fill="#ffd54f" stroke="#f9a825" stroke-width="3"/>`;
+    if (i < n - 1) s += `<line x1="${x + w}" y1="56" x2="${x + w + 8}" y2="56" stroke="#546e7a" stroke-width="4"/>`;
+  }
+  return s + '</svg>';
+}
+
+function housesSVG(n) {
+  const w = 54, W = 20 + n * (w + 12);
+  let s = `<svg class="field" viewBox="0 0 ${Math.max(W, 200)} 110" role="img" aria-label="Будиночки">`;
+  for (let i = 0; i < n; i++) {
+    const x = 10 + i * (w + 12);
+    s += `<rect x="${x}" y="52" width="${w}" height="48" fill="#64b5f6" stroke="#1565c0" stroke-width="3"/>`;
+    s += `<polygon points="${x - 4},52 ${x + w / 2},12 ${x + w + 4},52" fill="#ff8a65" stroke="#d84315" stroke-width="3" stroke-linejoin="round"/>`;
+    s += `<rect x="${x + w / 2 - 8}" y="70" width="16" height="30" fill="#ffd54f" stroke="#f9a825" stroke-width="2"/>`;
+  }
+  return s + '</svg>';
+}
+
+function cScene(c) {
+  const kind = pick(['train', 'houses']);
+  const n = rnd(2, 3 + Math.min(3, Math.floor(c.t * 4)));
+  if (kind === 'train') {
+    const wheels = Math.random() < 0.5;
+    const ans = wheels ? n * 2 : n;
+    return {
+      key: `tr_${n}_${wheels ? 'w' : 'v'}`,
+      text: wheels ? 'Скільки кругів-коліс у потяга?' : 'Скільки вагонів-прямокутників?',
+      visual: trainSVG(n),
+      options: numOptions(ans, { lo: 1, hi: 14 }),
+      correct: String(ans),
+      hintText: wheels ? 'У кожного вагона 2 колеса.' : 'Рахуй вагони по одному.',
+      hintVisual: ''
+    };
+  }
+  const roofs = Math.random() < 0.5;
+  return {
+    key: `hs_${n}_${roofs ? 'r' : 'q'}`,
+    text: roofs ? 'Скільки дахів-трикутників?' : 'Скільки стін-квадратів?',
+    visual: housesSVG(n),
+    options: numOptions(n, { lo: 1, hi: 9 }),
+    correct: String(n),
+    hintText: 'Рахуй будиночки по одному.',
+    hintVisual: ''
+  };
+}
+
+/* Продовж ряд */
+function cPattern(c) {
+  const pool = shuffle(FLAT);
+  const A = pool[0], B = pool[1], C = pool[2];
+  const kinds = [['AB', [A, B, A, B, A], B]];
+  if (c.t >= 0.6) kinds.push(['AAB', [A, A, B, A, A], B]);
+  if (c.t >= 0.75) kinds.push(['ABC', [A, B, C, A, B], C]);
+  const [name, seq, ans] = pick(kinds);
+  const cell = (k) => svgOf(k, { col: TYPE_COLOR[k] }, 'ans-svg');
+  const opts = shuffle([ans].concat(FLAT.filter((k) => k !== ans)).slice(0, 3));
+  if (!opts.includes(ans)) opts[0] = ans;
+  return {
+    key: `pt_${name}_${seq.join('')}`,
+    text: 'Яка фігура наступна?',
+    visual: seq.map(cell).join('') + qMark,
+    options: shuffle(opts).map((k) => ({ html: svgOf(k, { col: TYPE_COLOR[k] }, 'ans-svg'), value: k })),
+    correct: ans,
+    hintText: 'Знайди, що повторюється.',
+    hintVisual: ''
+  };
+}
+
+function castleTask(t) {
+  const c = { t };
+  const fn = weighted([
+    [t < 0.45 ? 4 * (1 - t * 1.6) + 0.3 : 0.8, cIdentFlat],
+    [t < 0.12 ? 0 : (t < 0.6 ? 3 : 1.5), cIdentSolid],
+    [t < 0.02 ? 0 : (t < 0.55 ? 2 : 1), cFind],
+    [t < 0.20 ? 0 : 1.2, cSides],
+    [t < 0.07 ? 0 : 2.6, cObject],
+    [t < 0.25 ? 0 : 1.8, cFlatSolid],
+    [t < 0.38 ? 0 : 2, cOdd],
+    [t < 0.32 ? 0 : (t < 0.6 ? 2 : 2.8), cCount],
+    [t < 0.50 ? 0 : 2.2, cPattern],
+    [t < 0.55 ? 0 : 2.4, cScene]
+  ]);
+  return fn(c);
+}
+
+
+
+/* ---------- Реєстрація розділу ---------- */
+registerCourse({
+  id: 'math1-castle', grade: 1, subject: 'math', order: 4,
+  title: 'Геометричний замок', icon: '🏰', color: 'purple', desc: 'Фігури і форми',
+  intro: ['Круг — він і в Африці круг.', 'У замку все гарне, а найбільше кути.', 'Фігури! Скажи ж, цікаво?'],
+  tips: ['У квадрата сторони однакові. Бо він справедливий.', 'Куля котиться. Куб — ні. Тому й куб.', 'Трикутник має три кути. Це не секрет.'],
+  task: castleTask,
+  items: [
+    { id: 'hat', slot: 'head', icon: '🎉', name: 'Капелюшок',        price: 5,   need: 0,  line: 'Свято! Невідомо чиє, але свято.', svg: `<polygon points="68,46 100,-14 132,46" fill="#EC407A"/><path d="M80 24 L120 24 M74 36 L126 36" stroke="#FFEB3B" stroke-width="5"/><circle cx="100" cy="-14" r="9" fill="#FFEB3B"/>` },
+    { id: 'jester', slot: 'head', icon: '🤡', name: 'Ковпак блазня',    price: 22,  need: 8,  line: 'Дзень-дзелень! Королю — гарного дня.', svg: `<path d="M70 52 Q38 22 36 -8 Q66 8 92 42 Z" fill="#E53935"/><path d="M130 52 Q162 22 164 -8 Q134 8 108 42 Z" fill="#FFC107"/><path d="M80 52 Q100 -6 120 52 Z" fill="#7E57C2"/><rect x="66" y="44" width="68" height="10" rx="5" fill="#3949AB"/><circle cx="36" cy="-8" r="8" fill="#FFD54F" stroke="#F9A825" stroke-width="2"/><circle cx="164" cy="-8" r="8" fill="#FFD54F" stroke="#F9A825" stroke-width="2"/><circle cx="100" cy="0" r="8" fill="#FFD54F" stroke="#F9A825" stroke-width="2"/>` },
+    { id: 'crown', slot: 'head', icon: '👑', name: 'Корона',           price: 40,  need: 15, line: 'Ваша Совість… тобто Високість!', svg: `<polygon points="66,48 70,10 88,30 100,4 112,30 130,10 134,48" fill="#FFD54F" stroke="#F9A825" stroke-width="4" stroke-linejoin="round"/><circle cx="100" cy="34" r="5" fill="#E53935"/><circle cx="80" cy="38" r="4" fill="#42A5F5"/><circle cx="120" cy="38" r="4" fill="#66BB6A"/>` },
+    { id: 'helmet', slot: 'head', icon: '🛡️', name: 'Лицарський шолом', price: 55,  need: 22, line: 'Ніхто не страшний, коли ти в шоломі.', svg: `<g transform="translate(0,-4)"><path d="M62 56 Q62 6 100 6 Q138 6 138 56 Z" fill="#B0BEC5" stroke="#78909C" stroke-width="4"/><rect x="58" y="50" width="84" height="10" rx="5" fill="#90A4AE" stroke="#78909C" stroke-width="3"/><path d="M100 8 L100 50" stroke="#78909C" stroke-width="4"/><path d="M100 6 Q90 -20 120 -18 Q106 -6 110 8 Z" fill="#E53935"/></g>` },
+    { id: 'wizard', slot: 'head', icon: '🧙', name: 'Чарівний капелюх', price: 85,  need: 38, line: 'Абракадабра! Дві цукерки — і п’ять.', svg: `<path d="M64 50 Q92 20 96 -16 Q122 12 138 50 Z" fill="#3949AB"/><ellipse cx="100" cy="50" rx="50" ry="9" fill="#283593"/><path d="M70 42 Q100 52 132 42" stroke="#FFD54F" stroke-width="5" fill="none"/><polygon points="100,14 102,19 108,20 103,23 105,28 100,26 95,28 97,23 92,20 98,19" fill="#FFEB3B"/><polygon points="114,30 116,34 120,34 117,37 118,41 114,39 110,41 111,37 108,34 112,34" fill="#FFEB3B"/><polygon points="88,31 89,34 93,34 90,37 91,40 88,38 85,40 86,37 83,34 87,34" fill="#FFEB3B"/>` },
+    { id: 'bigcrown', slot: 'head', icon: '🏆', name: 'Велика корона',    price: 120, need: 52, line: 'Тепер я королева лісу, замку й кухні.', svg: `<g transform="translate(0,-12)"><path d="M60 50 Q60 10 100 6 Q140 10 140 50 Z" fill="#C62828"/><path d="M56 52 L54 22 L74 38 L86 6 L100 34 L114 6 L126 38 L146 22 L144 52 Z" fill="#FFC107" stroke="#FF8F00" stroke-width="4" stroke-linejoin="round"/><rect x="54" y="46" width="92" height="12" rx="6" fill="#fff" stroke="#E0E0E0" stroke-width="2"/><circle cx="76" cy="52" r="2.5" fill="#333"/><circle cx="100" cy="52" r="2.5" fill="#333"/><circle cx="124" cy="52" r="2.5" fill="#333"/><circle cx="54" cy="20" r="5" fill="#fff"/><circle cx="86" cy="4" r="5" fill="#fff"/><circle cx="114" cy="4" r="5" fill="#fff"/><circle cx="146" cy="20" r="5" fill="#fff"/><circle cx="100" cy="30" r="6" fill="#E53935"/></g>` }
+  ]
+});
 
 /* ==========================================================
    РІВЕНЬ 1 — «Числовий ліс»
@@ -480,6 +1261,23 @@ function forestTask(t) {
   return fn(c);
 }
 
+
+
+/* ---------- Реєстрація розділу ---------- */
+registerCourse({
+  id: 'math1-forest', grade: 1, subject: 'math', order: 1,
+  title: 'Числовий ліс', icon: '🌳', color: 'green', desc: 'Додаємо і віднімаємо',
+  intro: ['Рахуємо! Хто ж за нас порахує?', 'Горішки самі себе не порахують.', 'Ліс шумить, а ми лічимо.'],
+  tips: ['Не вмієш — рахуй на пальцях. Пальці — то арифмометр.', 'Стрибай через десяток, як через калюжу.', 'Додавання: було трохи, стало більше.'],
+  task: forestTask,
+  items: [
+    { id: 'leaf', slot: 'back', icon: '🍃', name: 'Листяні крильця',  price: 8,   need: 0,  line: 'Тепер я лісова. Майже фея.', svg: `<path d="M36 112 Q2 92 3 148 Q22 152 38 138 Z" fill="#66BB6A" stroke="#388E3C" stroke-width="3"/><path d="M34 124 Q16 128 6 142" stroke="#388E3C" stroke-width="3" fill="none"/><path d="M164 112 Q198 92 197 148 Q178 152 162 138 Z" fill="#66BB6A" stroke="#388E3C" stroke-width="3"/><path d="M166 124 Q184 128 194 142" stroke="#388E3C" stroke-width="3" fill="none"/>` },
+    { id: 'satchel', slot: 'back', icon: '👜', name: 'Сумка з горішками', price: 20,  need: 8,  line: 'Горішки — на чорний день. День сьогодні світлий.', svg: `<path d="M66 108 L150 196" stroke="#6D4C41" stroke-width="7" stroke-linecap="round"/><rect x="126" y="176" width="42" height="34" rx="8" fill="#8D6E63" stroke="#5D4037" stroke-width="4"/><path d="M126 186 Q147 202 168 186" fill="none" stroke="#5D4037" stroke-width="4"/><circle cx="147" cy="196" r="4" fill="#FFD54F"/>` },
+    { id: 'butterfly', slot: 'back', icon: '🦋', name: 'Крила-метелика',   price: 50,  need: 22, line: 'Я метелик! Правда, важкий.', svg: `<ellipse cx="18" cy="112" rx="15" ry="28" fill="#FF7043" stroke="#E64A19" stroke-width="3" transform="rotate(-18 18 112)"/><ellipse cx="22" cy="164" rx="12" ry="20" fill="#FFCA28" stroke="#F9A825" stroke-width="3" transform="rotate(14 22 164)"/><circle cx="18" cy="106" r="5" fill="#fff"/><circle cx="22" cy="164" r="4" fill="#fff"/><ellipse cx="182" cy="112" rx="15" ry="28" fill="#FF7043" stroke="#E64A19" stroke-width="3" transform="rotate(18 182 112)"/><ellipse cx="178" cy="164" rx="12" ry="20" fill="#FFCA28" stroke="#F9A825" stroke-width="3" transform="rotate(-14 178 164)"/><circle cx="182" cy="106" r="5" fill="#fff"/><circle cx="178" cy="164" r="4" fill="#fff"/>` },
+    { id: 'fairy', slot: 'back', icon: '🧚', name: 'Чарівні крила',    price: 100, need: 42, line: 'Оце так розкіш. Прямо в казку!', svg: `<path d="M44 104 Q0 70 4 10 Q38 30 52 92 Z" fill="#B39DDB" fill-opacity=".8" stroke="#7E57C2" stroke-width="3"/><path d="M42 124 Q4 130 6 172 Q36 162 48 136 Z" fill="#81D4FA" fill-opacity=".8" stroke="#29B6F6" stroke-width="3"/><path d="M156 104 Q200 70 196 10 Q162 30 148 92 Z" fill="#B39DDB" fill-opacity=".8" stroke="#7E57C2" stroke-width="3"/><path d="M158 124 Q196 130 194 172 Q164 162 152 136 Z" fill="#81D4FA" fill-opacity=".8" stroke="#29B6F6" stroke-width="3"/><polygon points="20,37 22,43 29,43 24,47 25,53 20,50 15,53 16,47 11,43 18,43" fill="#FFF59D"/><polygon points="180,37 182,43 189,43 184,47 185,53 180,50 175,53 176,47 171,43 178,43" fill="#FFF59D"/><polygon points="18,143 20,148 25,148 21,151 22,156 18,153 14,156 15,151 11,148 16,148" fill="#fff"/><polygon points="182,143 184,148 189,148 185,151 186,156 182,153 178,156 179,151 175,148 180,148" fill="#fff"/>` }
+  ]
+});
+
 /* ==========================================================
    РІВЕНЬ 2 — «Терези порівняння» (>, <, =)
    Числа до 10 → до 20 → до 50 → до 100, потім вирази.
@@ -676,10 +1474,23 @@ function scalesTask(t) {
   return fn(c);
 }
 
-/* ==========================================================
-   ЧАСТИНА B: рівень 3 («Країна величин»),
-   рівень 4 («Геометричний замок») і вибір завдання.
-   ========================================================== */
+
+/* ---------- Реєстрація розділу ---------- */
+registerCourse({
+  id: 'math1-scales', grade: 1, subject: 'math', order: 2,
+  title: 'Терези порівняння', icon: '⚖️', color: 'orange', desc: 'Більше, менше чи рівно?',
+  intro: ['Терези не брешуть. Майже ніколи.', 'Що більше — те більше. Така ось філософія.', 'Порівнюємо! Люди це люблять.'],
+  tips: ['Рахуй спочатку, порівнюй потім. Так мудріше.', 'Дзьоб дивиться на більше число. Знак теж.', 'Знак «=» — це коли все чесно.'],
+  task: scalesTask,
+  items: [
+    { id: 'glasses', slot: 'face', icon: '🕶️', name: 'Окуляри',         price: 10,  need: 0,  line: 'Тепер я ще розумніша. Хоч куди!', svg: `<circle cx="70" cy="82" r="30" fill="none" stroke="#222" stroke-width="5"/><circle cx="130" cy="82" r="30" fill="none" stroke="#222" stroke-width="5"/><path d="M40 78 L28 70 M160 78 L172 70" stroke="#222" stroke-width="5" stroke-linecap="round"/>` },
+    { id: 'stargl', slot: 'face', icon: '🤩', name: 'Зоряні окуляри',  price: 18,  need: 6,  line: 'Бачу зірки. Не від болю — від краси.', svg: `<polygon points="70,48 79,69 102,71 85,87 90,110 70,98 50,110 55,87 38,71 61,69" fill="#FFF59D" fill-opacity=".45" stroke="#FFB300" stroke-width="5" stroke-linejoin="round"/><polygon points="130,48 139,69 162,71 145,87 150,110 130,98 110,110 115,87 98,71 121,69" fill="#FFF59D" fill-opacity=".45" stroke="#FFB300" stroke-width="5" stroke-linejoin="round"/>` },
+    { id: 'mustache', slot: 'face', icon: '🥸', name: 'Вуса',            price: 30,  need: 14, line: 'Серйозна сова з вусами. Бояться всі.', svg: `<path d="M100 104 Q84 92 62 104 Q70 122 92 112 Q98 110 100 108 Q102 110 108 112 Q130 122 138 104 Q116 92 100 104 Z" fill="#4E342E"/>` },
+    { id: 'monocle', slot: 'face', icon: '🧐', name: 'Монокль',         price: 55,  need: 26, line: 'Дивлюсь на тебе з великою повагою.', svg: `<circle cx="130" cy="82" r="31" fill="#B3E5FC" fill-opacity=".3" stroke="#C9A227" stroke-width="5"/><path d="M150 104 Q176 134 160 176" stroke="#C9A227" stroke-width="3" fill="none"/>` },
+    { id: 'shades', slot: 'face', icon: '😎', name: 'Круті окуляри',   price: 90,  need: 45, line: 'Ніч — а я в окулярах. Круто ж!', svg: `<ellipse cx="70" cy="84" rx="31" ry="24" fill="#212121"/><ellipse cx="130" cy="84" rx="31" ry="24" fill="#212121"/><path d="M99 80 L101 80" stroke="#212121" stroke-width="6"/><path d="M40 78 L28 70 M160 78 L172 70" stroke="#212121" stroke-width="5" stroke-linecap="round"/><path d="M52 74 L64 66 M112 74 L124 66" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".7"/>` },
+    { id: 'headphones', slot: 'ears', icon: '🎧', name: 'Навушники',       price: 25,  need: 10, line: 'Слухаю музику терезів: туп-туп.', svg: `<path d="M32 84 Q32 22 100 22 Q168 22 168 84" fill="none" stroke="#3949AB" stroke-width="9" stroke-linecap="round"/><rect x="22" y="70" width="20" height="38" rx="9" fill="#5C6BC0"/><rect x="158" y="70" width="20" height="38" rx="9" fill="#5C6BC0"/>` }
+  ]
+});
 
 /* ==========================================================
    РІВЕНЬ 3 — «Країна величин»: см, дм, кг, гривні, копійки
@@ -1092,359 +1903,585 @@ function unitsTask(t) {
   return fn(c);
 }
 
+
+
+/* ---------- Реєстрація розділу ---------- */
+registerCourse({
+  id: 'math1-units', grade: 1, subject: 'math', order: 3,
+  title: 'Країна величин', icon: '📏', color: 'brand', desc: 'Сантиметри, кілограми, гривні',
+  intro: ['Міряємо все, що не втекло.', 'Гривня до гривні — буде касочка.', 'Сантиметр — штука серйозна.'],
+  tips: ['У метрі — сто сантиметрів. Нічого не вигадую.', 'Гривня тихо рахує, а копійка — ще тихіше.', 'Дециметр — це десять сантиметрів. Запиши на лобі.'],
+  task: unitsTask,
+  items: [
+    { id: 'bowtie', slot: 'neck', icon: '🎀', name: 'Метелик',          price: 15,  need: 0,  line: 'Оце я на прийомі! Подавайте горішки.', svg: `<polygon points="100,142 70,126 70,158" fill="#AB47BC"/><polygon points="100,142 130,126 130,158" fill="#AB47BC"/><circle cx="100" cy="142" r="8" fill="#7B1FA2"/>` },
+    { id: 'scarf', slot: 'neck', icon: '🧣', name: 'Шарфик',           price: 20,  need: 5,  line: 'Тепло, як у бабусі на печі.', svg: `<path d="M44 136 Q100 164 156 136 L160 156 Q100 186 40 156 Z" fill="#E53935"/><path d="M122 164 L144 160 L150 206 L126 202 Z" fill="#C62828"/><path d="M60 146 l4 12 M82 152 l4 12 M104 154 l4 12 M126 150 l4 12" stroke="#FFCDD2" stroke-width="3" stroke-linecap="round"/>` },
+    { id: 'tie', slot: 'neck', icon: '👔', name: 'Краватка',         price: 28,  need: 12, line: 'Тепер я при посаді. При якій — не скажу.', svg: `<polygon points="90,136 110,136 104,148 96,148" fill="#1565C0"/><path d="M96 148 L104 148 L114 196 L100 210 L86 196 Z" fill="#1E88E5"/><path d="M92 164 L108 170 M90 180 L110 186" stroke="#fff" stroke-width="3" stroke-linecap="round"/>` },
+    { id: 'tape', slot: 'neck', icon: '📏', name: 'Метр на шиї',      price: 48,  need: 24, line: 'Міряю все підряд. Навіть тебе.', svg: `<path d="M42 138 Q100 170 158 138 L158 152 Q100 186 42 152 Z" fill="#FFEE58" stroke="#F9A825" stroke-width="3"/><path d="M44 145 Q100 178 156 145" stroke="#5D4037" stroke-width="7" fill="none" stroke-dasharray="2 9"/><path d="M126 170 L142 168 L148 210 L132 212 Z" fill="#FFEE58" stroke="#F9A825" stroke-width="3"/>` },
+    { id: 'coins', slot: 'neck', icon: '🪙', name: 'Гривневе намисто', price: 70,  need: 36, line: 'Багата, як сова в казці!', svg: `<circle cx="44" cy="138" r="10" fill="#FFC107" stroke="#FF8F00" stroke-width="3"/><circle cx="44" cy="138" r="4" fill="none" stroke="#FF8F00" stroke-width="2"/><circle cx="63" cy="149" r="10" fill="#FFC107" stroke="#FF8F00" stroke-width="3"/><circle cx="63" cy="149" r="4" fill="none" stroke="#FF8F00" stroke-width="2"/><circle cx="81" cy="155" r="10" fill="#FFC107" stroke="#FF8F00" stroke-width="3"/><circle cx="81" cy="155" r="4" fill="none" stroke="#FF8F00" stroke-width="2"/><circle cx="100" cy="157" r="10" fill="#FFC107" stroke="#FF8F00" stroke-width="3"/><circle cx="100" cy="157" r="4" fill="none" stroke="#FF8F00" stroke-width="2"/><circle cx="119" cy="155" r="10" fill="#FFC107" stroke="#FF8F00" stroke-width="3"/><circle cx="119" cy="155" r="4" fill="none" stroke="#FF8F00" stroke-width="2"/><circle cx="137" cy="149" r="10" fill="#FFC107" stroke="#FF8F00" stroke-width="3"/><circle cx="137" cy="149" r="4" fill="none" stroke="#FF8F00" stroke-width="2"/><circle cx="156" cy="138" r="10" fill="#FFC107" stroke="#FF8F00" stroke-width="3"/><circle cx="156" cy="138" r="4" fill="none" stroke="#FF8F00" stroke-width="2"/>` },
+    { id: 'medal', slot: 'neck', icon: '🥇', name: 'Золота медаль',    price: 110, need: 50, line: 'Медаль! Ну, давно пора.', svg: `<path d="M72 132 L100 172 L128 132" stroke="#E53935" stroke-width="10" fill="none" stroke-linejoin="round"/><circle cx="100" cy="182" r="18" fill="#FFD54F" stroke="#F9A825" stroke-width="4"/><text x="100" y="190" text-anchor="middle" font-size="22" font-weight="900" fill="#F57F17" font-family="sans-serif">1</text>` }
+  ]
+});
+
 /* ==========================================================
-   РІВЕНЬ 4 — «Геометричний замок»
+   ПЕРСОНАЖ: Лисеня. Приклад другого помічника: той самий каркас сітки,
+   інший малюнок і м’який нейтральний голос (береться із загальних реплік).
    ========================================================== */
-const PALETTES = [
-  ['#ff8a65', '#d84315'], ['#64b5f6', '#1565c0'], ['#81c784', '#2e7d32'],
-  ['#ffd54f', '#f9a825'], ['#ba68c8', '#7b1fa2'], ['#4dd0e1', '#00838f']
-];
-/* Постійні кольори для сцен із підрахунком */
-const TYPE_COLOR = { triangle: 0, square: 1, rectangle: 2, circle: 3 };
+registerCharacter({
+  id: 'fox',
+  icon: '🦊',
+  name: { nom: 'Лисеня', gen: 'Лисеняти', dat: 'Лисеняті', acc: 'Лисеня', ins: 'Лисеням' },
+  svg: `
+    <path d="M150 190 Q212 196 196 126 Q188 168 148 170 Z" fill="#F08A3C"/>
+    <path d="M36 58 L46 8 L88 44 Z" fill="#E8742A"/>
+    <path d="M164 58 L154 8 L112 44 Z" fill="#E8742A"/>
+    <path d="M48 46 L52 22 L72 40 Z" fill="#5D3A1A"/>
+    <path d="M152 46 L148 22 L128 40 Z" fill="#5D3A1A"/>
+    <ellipse cx="100" cy="125" rx="72" ry="88" fill="#F08A3C"/>
+    <path d="M32 118 Q6 160 40 197 Q54 160 48 124 Z" fill="#D9701F"/>
+    <path d="M168 118 Q194 160 160 197 Q146 160 152 124 Z" fill="#D9701F"/>
+    <ellipse cx="100" cy="158" rx="46" ry="54" fill="#FFF3E0"/>
+    <path d="M40 104 Q100 160 160 104 Q150 70 100 72 Q50 70 40 104 Z" fill="#FFF3E0"/>
+    <circle cx="70" cy="84" r="20" fill="#fff"/>
+    <circle cx="130" cy="84" r="20" fill="#fff"/>
+    <circle cx="72" cy="86" r="10" fill="#2b2b3a"/>
+    <circle cx="128" cy="86" r="10" fill="#2b2b3a"/>
+    <circle cx="75" cy="82" r="3.5" fill="#fff"/>
+    <circle cx="131" cy="82" r="3.5" fill="#fff"/>
+    <ellipse cx="100" cy="106" rx="10" ry="8" fill="#3E2723"/>
+    <path d="M100 114 Q100 124 88 126 M100 114 Q100 124 112 126" stroke="#3E2723" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <circle cx="46" cy="112" r="8" fill="#FF8A80" opacity=".5"/>
+    <circle cx="154" cy="112" r="8" fill="#FF8A80" opacity=".5"/>
+    <ellipse cx="72" cy="217" rx="17" ry="7" fill="#6D4C41"/>
+    <ellipse cx="128" cy="217" rx="17" ry="7" fill="#6D4C41"/>`,
+  stages: [
+    { at: 0,   id: 'cub',    title: 'Лисеня',          scale: 0.82 },
+    { at: 40,  id: 'young',  title: 'Молодий лис',     scale: 0.88 },
+    { at: 150, id: 'clever', title: 'Хитрий лис',      scale: 0.94,
+      extra: '<path d="M88 150 l12 -14 l12 14 l-12 14 Z" fill="#80CBC4" stroke="#00897B" stroke-width="3"/>' },
+    { at: 400, id: 'master', title: 'Лис-мандрівник',  scale: 1.0,
+      extra: '<path d="M88 150 l12 -14 l12 14 l-12 14 Z" fill="#80CBC4" stroke="#00897B" stroke-width="3"/><circle cx="100" cy="150" r="4" fill="#FFD54F"/>' },
+    { at: 800, id: 'legend', title: 'Лис-легенда',     scale: 1.04,
+      extra: '<path d="M80 144 l20 -20 l20 20 l-20 20 Z" fill="#80CBC4" stroke="#00897B" stroke-width="3"/><circle cx="100" cy="144" r="5" fill="#FFD54F"/>' }
+  ],
+  voice: {}
+});
 
-function flatInner(key, o) {
-  o = o || {};
-  const col = PALETTES[o.col === undefined ? TYPE_COLOR[key] : o.col];
-  const st = `fill="${col[0]}" stroke="${col[1]}" stroke-width="4" stroke-linejoin="round"`;
-  let body;
-  if (key === 'triangle') body = o.right
-    ? `<polygon points="14,84 14,16 86,84" ${st}/>`
-    : `<polygon points="50,12 90,86 10,86" ${st}/>`;
-  else if (key === 'square') body = (o.rot === 45)
-    ? `<rect x="26" y="26" width="48" height="48" rx="3" ${st}/>`
-    : `<rect x="18" y="18" width="64" height="64" rx="3" ${st}/>`;
-  else if (key === 'rectangle') body = `<rect x="6" y="28" width="88" height="44" rx="3" ${st}/>`;
-  else body = `<circle cx="50" cy="50" r="38" ${st}/>`;
-  const rot = o.rot || 0;
-  return rot ? `<g transform="rotate(${rot} 50 50)">${body}</g>` : body;
+/* ==========================================================
+   ПЕРСОНАЖ: Сова-філософ (перший помічник).
+   Малюнок на сітці 200×250: очі ~ y82, дзьоб y100–122, шия ~ y134.
+   Стадії дорослішання залежать від усіх зібраних зірок (⭐ за рівні).
+   ========================================================== */
+registerCharacter({
+  id: 'owl',
+  icon: '🦉',
+  name: { nom: 'Сова', gen: 'Сови', dat: 'Сові', acc: 'Сову', ins: 'Совою' },
+  svg: `
+    <path d="M38 52 L52 16 L84 46 Z" fill="#8B5E3C"/>
+    <path d="M162 52 L148 16 L116 46 Z" fill="#8B5E3C"/>
+    <ellipse cx="100" cy="125" rx="72" ry="88" fill="#A86F45"/>
+    <path d="M32 118 Q6 160 40 197 Q54 160 48 124 Z" fill="#8B5E3C"/>
+    <path d="M168 118 Q194 160 160 197 Q146 160 152 124 Z" fill="#8B5E3C"/>
+    <ellipse cx="100" cy="158" rx="46" ry="54" fill="#F6E3C5"/>
+    <path d="M80 140 q6 6 12 0 M108 140 q6 6 12 0 M70 162 q6 6 12 0 M94 164 q6 6 12 0 M118 162 q6 6 12 0 M82 184 q6 6 12 0 M106 184 q6 6 12 0"
+    stroke="#D9B98A" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <circle cx="70" cy="82" r="26" fill="#fff"/>
+    <circle cx="130" cy="82" r="26" fill="#fff"/>
+    <circle cx="73" cy="85" r="12" fill="#2b2b3a"/>
+    <circle cx="127" cy="85" r="12" fill="#2b2b3a"/>
+    <circle cx="77" cy="80" r="4" fill="#fff"/>
+    <circle cx="131" cy="80" r="4" fill="#fff"/>
+    <circle cx="44" cy="110" r="8" fill="#FF8A80" opacity=".55"/>
+    <circle cx="156" cy="110" r="8" fill="#FF8A80" opacity=".55"/>
+    <path d="M89 100 L111 100 L100 122 Z" fill="#FFA726"/>
+    <ellipse cx="72" cy="217" rx="17" ry="7" fill="#FFA726"/>
+    <ellipse cx="128" cy="217" rx="17" ry="7" fill="#FFA726"/>`,
+  stages: [
+    { at: 0,   id: 'owlet',   title: 'Совеня',          scale: 0.82 },
+    { at: 40,  id: 'young',   title: 'Молода сова',     scale: 0.88 },
+    { at: 150, id: 'student', title: 'Сова-студентка',  scale: 0.94,
+       extra: '<path d="M88 150 l12 -14 l12 14 l-12 14 Z" fill="#FFD54F" stroke="#F9A825" stroke-width="3"/>' },
+    { at: 400, id: 'wise',    title: 'Мудра Сова',      scale: 1.0,
+       extra: '<path d="M88 150 l12 -14 l12 14 l-12 14 Z" fill="#FFD54F" stroke="#F9A825" stroke-width="3"/><circle cx="100" cy="150" r="4" fill="#E53935"/>' },
+    { at: 800, id: 'prof',    title: 'Сова-професорка', scale: 1.04,
+       extra: '<path d="M80 144 l20 -20 l20 20 l-20 20 Z" fill="#FFD54F" stroke="#F9A825" stroke-width="3"/><circle cx="100" cy="144" r="5" fill="#E53935"/>' }
+  ],
+  /* Голос: добра народна іронія. Ключі, яких тут немає, беруться із загальних (voice.js) */
+  voice: {
+  hello: ['Ну здрастуйте. Я Сова. Граємо?', 'О, прийшов! А я вже думала — дощ.', 'Привіт! Рахувати будемо чи філософствувати?'],
+  praise: [
+    'Ото ж бо! Правильно.', 'Оце голова! Не лише для шапки.', 'Так-так-так. Таки так!',
+    'Я навіть не здивувалась. Майже.', 'Ну ви подивіться на нього!', 'Оце діло! Заслужив зернятко.',
+    'Розумник. Весь в мене.', 'Бачу-бачу: геній у гнізді!'
+  ],
+  wrong1: [
+    'Ой, лишенько! Глянь на підказку.', 'Та ну, шо ти. Ще разочок!',
+    'Не те, але ти ж не здаєшся?', 'Майже! У мене бувало гірше.'
+  ],
+  wrong2: [
+    'Слухай уважно: двічі не кажу. Ну, кажу.', 'Подумай, пташеня. Думати — корисно.',
+    'Ото ж не вгадав. Читай підказку!'
+  ],
+  wrong3: [
+    'Ну добре, одну зайву приберу. Для рівноваги.', 'Бач, яка я добра. Одну неправильну забрала.'
+  ],
+  hintAsk: [
+    'Підказка? Прошу. Мудрість — безкоштовно.', 'Ну дивись, воно ж просте.',
+    'Тільки нікому не кажи, що я підказала.'
+  ],
+  nudge: [
+    'Ти там живий? Я вмію чекати.', 'Не поспішай. Вічність — довга штука.',
+    'Можна й подумати. Це не заборонено.', 'Тицьни підказку — вона не кусається.'
+  ],
+  intro: ['Почнемо? Я поруч.', 'Ну що, пташеня, вперед!', 'Думай не поспішаючи. Я нікуди не поспішаю.'],
+  riddleWrong: ['Хм, не те. Але думаєш ти гарно!', 'Ні-ні. Подумай ще, пташеня.', 'Ой, не вгадав. Бува й гірше!', 'Не-а. Але я не здаюсь, і ти не здавайся.'],
+  grow: ['Ого, я виросла! Не кажи мамі — вона сова, вона й так знає.', 'Підросла! Ще трохи — і буду професорка.'],
+  streak: ['Ти вчишся кілька днів поспіль? Оце характер!'],
+  winLine: ['Ото ж! Рівень пройдено.', 'Нарешті! Я вже ледь не задрімала. Жартую.', 'Красиво зробив. Аж пір’я їжиться.'],
+  bonusBack: ['Гарна гра! А тепер — що далі?', 'Ну, розім’ялись. Продовжуємо?'],
+  mapBack: ['Обирай розділ. Я не поспішаю.', 'Куди тепер? Усі дороги — до зірочок.'],
+  subsBack: ['Обери рівень. Тільки не всі одразу.', 'Рівень обираєш? Мудре діло.'],
+  shopIn: ['Заходь до крамнички! Ціни — в зірочках.', 'Тут усе для краси. Для моєї, звісно.'],
+  shopLocked: (n, place) => `Спершу збери ще ${n} ⭐ у розділі «${place}». Така арифметика.`,
+  shopPoor: (n, cur) => `Ще ${n} ${cur || '⭐'} — і воно твоє. Потерпи.`,
+  unwear: ['Гаразд, знімаю. Моди — вони такі.', 'Зняла. Знову гола… в сенсі, без капелюха.'],
+  rewear: ['О, знову воно! Ностальгія.', 'Гарно виглядає. Я б сказала — розкішно.'],
+  owlTap: [
+    'Чого тицяєш? Я ж не кнопка. Ну, трохи кнопка.',
+    'Чому сова мудра? Бо мовчить. Але не я.',
+    'Три плюс два — п’ять. Це я так, для настрою.',
+    'Ніч — не час для сну. Це час для арифметики.',
+    'Мама казала: «Рахуй до десяти». Я дорахувала до двадцяти!',
+    'Знаєш, що найкраще в математиці? Відповідь одна. Дуже зручно.',
+    'Горішок — це їжа. Два горішки — це вже порядок.',
+    'Помилки? Ні, не чула. Є лише «ще не вийшло».',
+    'Хороший день для зірочок, чи не так?'
+  ],
+  owlTapMany: ['Усе-усе, зараз полечу! Ні, не полечу.', 'Я ж не дзвінок. Хоча приємно.'],
+  levelTips: ['Думай не поспішаючи.', 'Підказка завжди поруч — тицьни кнопку.', 'Помилка — це спроба. Спробуй ще!']
 }
+});
 
-const SOLID_DRAW = {
-  cube: '<polygon points="50,8 90,28 50,48 10,28" fill="#90caf9" stroke="#1565c0" stroke-width="3" stroke-linejoin="round"/>' +
-        '<polygon points="10,28 50,48 50,92 10,72" fill="#42a5f5" stroke="#1565c0" stroke-width="3" stroke-linejoin="round"/>' +
-        '<polygon points="90,28 50,48 50,92 90,72" fill="#1e88e5" stroke="#1565c0" stroke-width="3" stroke-linejoin="round"/>',
-  sphere: '<circle cx="50" cy="50" r="38" fill="#ef5350" stroke="#c62828" stroke-width="3"/>' +
-          '<ellipse cx="37" cy="34" rx="10" ry="7" fill="#fff" opacity=".55" transform="rotate(-30 37 34)"/>',
-  cylinder: '<path d="M18 26 V74 A32 12 0 0 0 82 74 V26 Z" fill="#ba68c8" stroke="#7b1fa2" stroke-width="3" stroke-linejoin="round"/>' +
-            '<ellipse cx="50" cy="26" rx="32" ry="12" fill="#e1bee7" stroke="#7b1fa2" stroke-width="3"/>'
+/* ==========================================================
+   ДОСЯГНЕННЯ (значки). S = playerStats():
+   { totalStars, done, three, started, bestCourse, streak, owned }
+   Щоб додати значок — додайте registerAchievement({...}); id не змінюємо.
+   ========================================================== */
+registerAchievement({ id: 'first-step',  icon: '🌱', title: 'Перший крок',      desc: 'Пройди перший підрівень',        check: (S) => S.done >= 1 });
+registerAchievement({ id: 'ten-levels',  icon: '🔟', title: 'Десятка',          desc: 'Пройди 10 підрівнів',            check: (S) => S.done >= 10 });
+registerAchievement({ id: 'fifty-levels',icon: '🚀', title: 'Не зупинити!',     desc: 'Пройди 50 підрівнів',            check: (S) => S.done >= 50 });
+registerAchievement({ id: 'three-stars', icon: '🌟', title: 'Три зірки',        desc: 'Отримай 3 ⭐ за підрівень',      check: (S) => S.three >= 1 });
+registerAchievement({ id: 'star-ten',    icon: '✨', title: 'Зоряна десятка',   desc: 'Збери 10 ⭐ за рівні',           check: (S) => S.totalStars >= 10 });
+registerAchievement({ id: 'star-hundred',icon: '🌠', title: 'Сотня зірок',      desc: 'Збери 100 ⭐ за рівні',          check: (S) => S.totalStars >= 100 });
+registerAchievement({ id: 'streak-3',    icon: '🔥', title: 'Три дні поспіль',  desc: 'Грай 3 дні поспіль',             check: (S) => S.streak >= 3 });
+registerAchievement({ id: 'streak-7',    icon: '🏆', title: 'Тиждень з грою',   desc: 'Грай 7 днів поспіль',            check: (S) => S.streak >= 7 });
+registerAchievement({ id: 'shopper',     icon: '🛍️', title: 'Перша покупка',    desc: 'Купи свій перший аксесуар',     check: (S) => S.owned >= 1 });
+registerAchievement({ id: 'explorer',    icon: '🧭', title: 'Дослідник',        desc: 'Спробуй 3 різні розділи',        check: (S) => S.started >= 3 });
+
+/* ==========================================================
+   СТАН ГРАВЦЯ: прогрес, гаманці, персонаж, значки; збереження.
+   Формат збереження v4 (localStorage 'math-owl-v1', ключ не змінюємо):
+   { v, nav, character, wornBy, prog, seen, wallet, earned, earnedExtra, spent,
+     owned, jokesSeen, streak, badges, soundOn, sinceExport }
+   Старі формати (v1, v2, v3) читаються і переносяться автоматично.
+   ========================================================== */
+
+/* Розмір розділу (підрівні, завдання, пам'ять) задається в registry.js: subsOf / tasksOf / seenCapOf */
+const STORE_KEY = 'math-owl-v1';
+const STATE_VERSION = 4;
+
+const G = {
+  prog: {},          // prog[id розділу][підрівень] = найкращий рейтинг 1–3
+  seen: {},          // seen[id розділу] = історія завдань
+  wallet: {},        // wallet[id гаманця] = баланс (гаманець = клас або хобі)
+  earned: {},        // earned[id розділу] = скільки нагород зароблено за весь час
+  earnedExtra: {},   // earnedExtra[id гаманця] = зароблене до появи обліку по розділах
+  spent: {},         // spent[id гаманця] = витрачено в магазині
+  nav: ROOT_ID,      // який вузол дерева зараз показано
+  character: 'owl',  // обраний помічник
+  wornBy: {},        // wornBy[id персонажа] = одягнені аксесуари
+  owned: [],         // куплені аксесуари (спільні для всіх персонажів)
+  jokesSeen: [],
+  streak: { days: 0, last: '' },
+  badges: {},        // badges[id] = дата отримання
+  soundOn: true,
+  sinceExport: 0,
+  /* лише на час сесії */
+  level: '', sub: 0, index: 0, task: null, tries: 0, firstTry: 0, earnedNow: 0,
+  busy: false, bonusDone: false, nextOpen: false
 };
+/* G.worn — одягнене на ПОТОЧНОМУ персонажі */
+Object.defineProperty(G, 'worn', {
+  get() { return (this.wornBy[this.character] = this.wornBy[this.character] || []); },
+  set(v) { this.wornBy[this.character] = v; },
+  enumerable: false
+});
 
-const SHAPES = {
-  triangle:  { name: 'трикутник',   gen: 'трикутника',   hint: 'У нього 3 кути і 3 сторони.',    emoji: '🔺', flat: true,  sides: 3, corners: 3 },
-  square:    { name: 'квадрат',     gen: 'квадрата',     hint: 'Усі 4 сторони однакові.',         emoji: '🟦', flat: true,  sides: 4, corners: 4 },
-  rectangle: { name: 'прямокутник', gen: 'прямокутника', hint: 'Є 4 кути. Дві сторони довші.',    emoji: '🚪', flat: true,  sides: 4, corners: 4 },
-  circle:    { name: 'круг',        gen: 'круга',        hint: 'Він круглий. Кутів немає.',       emoji: '🔵', flat: true,  sides: 0, corners: 0 },
-  cube:      { name: 'куб',         gen: 'куба',         hint: 'Як кубик. Усі грані — квадрати.', emoji: '🎲', flat: false },
-  sphere:    { name: 'куля',        gen: 'кулі',         hint: 'Круглий, як м’яч.',               emoji: '⚽', flat: false },
-  cylinder:  { name: 'циліндр',     gen: 'циліндра',     hint: 'Схожий на банку.',                emoji: '🥫', flat: false }
-};
-const FLAT = ['triangle', 'square', 'rectangle', 'circle'];
-const SOLID = ['cube', 'sphere', 'cylinder'];
+const progOf = (lv) => (G.prog[lv] = G.prog[lv] || {});
 
-/* Випадкове «обличчя» фігури: поворот, колір, вид */
-function look(key, c) {
-  const o = { col: rnd(0, PALETTES.length - 1) };
-  if (key === 'triangle') { if (Math.random() < 0.5) o.rot = 180; if (c && c.t > 0.3 && Math.random() < 0.3) { o.right = true; o.rot = pick([0, 90, 180, 270]); } }
-  if (key === 'rectangle' && Math.random() < 0.4) o.rot = 90;
-  if (key === 'square' && c && c.t > 0.5 && Math.random() < 0.35) o.rot = 45;
-  return o;
-}
-const lookKey = (o) => `${o.col}${o.rot || 0}${o.right ? 'r' : ''}`;
-
-const HUES = [0, 50, 100, 160, 220, 280];
-function svgOf(key, o, cls) {
-  const flat = SHAPES[key].flat;
-  const inner = flat ? flatInner(key, o) : SOLID_DRAW[key];
-  const st = !flat && o && o.hue ? ` style="filter:hue-rotate(${o.hue}deg)"` : '';
-  return `<svg class="${cls}" viewBox="0 0 100 100" aria-hidden="true"${st}>${inner}</svg>`;
-}
-const nameOptions = (keys) => shuffle(keys).map((k) => ({ label: SHAPES[k].name, value: k }));
-const bigEmoji = (e) => `<span class="item big">${e}</span>`;
-
-function cIdentFlat(c) {
-  const key = pick(FLAT), o = look(key, c);
-  return {
-    key: `if_${key}_${lookKey(o)}`,
-    text: 'Яка це фігура?',
-    visual: svgOf(key, o, 'shape'),
-    options: nameOptions(FLAT),
-    correct: key,
-    hintText: SHAPES[key].hint,
-    hintVisual: bigEmoji(SHAPES[key].emoji)
-  };
+function levelStars(lv) {
+  const p = G.prog[lv] || {};
+  return Object.keys(p).reduce((s, k) => s + (p[k] || 0), 0);
 }
 
-function cIdentSolid(c) {
-  const key = pick(SOLID), hue = pick(HUES);
-  return {
-    key: `is_${key}_${hue}`,
-    text: 'Яка це фігура?',
-    visual: svgOf(key, { hue }, 'shape'),
-    options: nameOptions(SOLID),
-    correct: key,
-    hintText: SHAPES[key].hint,
-    hintVisual: bigEmoji(SHAPES[key].emoji)
-  };
+function isUnlocked(lv, k) {
+  if (k <= 1) return true;
+  return (progOf(lv)[k - 1] || 0) >= 1 && levelStars(lv) >= subNeed(lv, k);
 }
 
-function cFind(c) {
-  const solid = c.t > 0.3 && Math.random() < 0.35;
-  const pool = solid ? SOLID : FLAT;
-  const target = pick(pool);
-  const opts = shuffle(pool).map((k) => {
-    const o = solid ? {} : look(k, c);
-    return { html: svgOf(k, o, 'ans-svg'), value: k };
+/* ---------- Історія завдань ---------- */
+const seenSets = {};
+function seenSet(lv) {
+  if (!seenSets[lv]) seenSets[lv] = new Set(G.seen[lv] || []);
+  return seenSets[lv];
+}
+function syncSeen(lv) {
+  const s = seenSet(lv);
+  while (s.size > seenCapOf(lv)) s.delete(s.values().next().value);
+  G.seen[lv] = [...s];
+}
+
+/* ==========================================================
+   ГАМАНЦІ (кожен клас / хобі — окремий)
+   ========================================================== */
+const walletBalance = (wid) => G.wallet[wid] || 0;
+const totalStars = () => scopeStars('all');
+
+/* Зараховує нагороду в гаманець розділу, у якому грає дитина */
+function creditReward(n, courseId) {
+  const wid = walletNodeOf(courseId);
+  G.wallet[wid] = walletBalance(wid) + n;
+  G.earned[courseId] = (G.earned[courseId] || 0) + n;
+  return wid;
+}
+function spendReward(wid, n) {
+  G.wallet[wid] = walletBalance(wid) - n;
+  G.spent[wid] = (G.spent[wid] || 0) + n;
+}
+
+/* Гаманець, який показуємо у верхній панелі: за поточним екраном */
+function contextWalletId() {
+  const id = G.level && NODES[G.level] ? G.level : G.nav;
+  return walletNodeOf(NODES[id] ? id : ROOT_ID);
+}
+
+/* ==========================================================
+   ПЕРСОНАЖ І ДОРОСЛІШАННЯ
+   ========================================================== */
+function stageFor(def, stars) {
+  let st = def.stages[0];
+  def.stages.forEach((s) => { if (stars >= s.at) st = s; });
+  return st;
+}
+function nextStageFor(def, stars) {
+  return def.stages.find((s) => s.at > stars) || null;
+}
+
+/* ==========================================================
+   СЕРІЯ ДНІВ
+   ========================================================== */
+const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function touchStreak() {
+  const now = new Date();
+  const today = dayKey(now);
+  if (G.streak.last === today) return false;
+  const y = new Date(now); y.setDate(y.getDate() - 1);
+  G.streak.days = G.streak.last === dayKey(y) ? G.streak.days + 1 : 1;
+  G.streak.last = today;
+  Hooks.emit('streak:updated', { days: G.streak.days });
+  return true;
+}
+
+/* ==========================================================
+   ДОСЯГНЕННЯ
+   ========================================================== */
+function playerStats() {
+  let done = 0, three = 0, started = 0, best = 0;
+  COURSES.forEach((c) => {
+    const p = G.prog[c.id] || {};
+    const ks = Object.keys(p).filter((k) => p[k] > 0);
+    if (ks.length) started++;
+    done += ks.length;
+    three += ks.filter((k) => p[k] === 3).length;
+    best = Math.max(best, levelStars(c.id));
   });
-  return {
-    key: `fd_${target}_${solid ? 's' : 'f'}_${opts.map((x) => x.value[0]).join('')}`,
-    text: `Знайди: ${SHAPES[target].name}.`,
-    visual: '',
-    options: opts,
-    correct: target,
-    hintText: SHAPES[target].hint,
-    hintVisual: bigEmoji(SHAPES[target].emoji)
-  };
+  return { totalStars: totalStars(), done, three, started, bestCourse: best, streak: G.streak.days, owned: G.owned.length };
 }
-
-function cSides(c) {
-  const key = pick(FLAT), what = pick(['sides', 'corners']);
-  const ans = SHAPES[key][what];
-  const o = look(key, c);
-  return {
-    key: `sc_${key}_${what}_${lookKey(o)}`,
-    text: what === 'sides' ? `Скільки сторін у ${SHAPES[key].gen}?` : `Скільки кутів у ${SHAPES[key].gen}?`,
-    visual: svgOf(key, o, 'shape'),
-    options: [0, 3, 4, 5].map((v) => ({ label: String(v), value: String(v) })),
-    correct: String(ans),
-    hintText: ans === 0 ? 'У круглої фігури немає кутів.' : 'Показуй пальчиком і рахуй.',
-    hintVisual: bigEmoji(SHAPES[key].emoji)
-  };
-}
-
-/* Предмети, схожі на фігури */
-const OBJECTS = [
-  ['🕐', 'годинник', 'circle'], ['🍪', 'печиво', 'circle'], ['🌕', 'місяць', 'circle'], ['🎯', 'мішень', 'circle'],
-  ['⚠️', 'знак', 'triangle'], ['⛺', 'намет', 'triangle'], ['🍕', 'шматок піци', 'triangle'], ['🎄', 'ялинка', 'triangle'],
-  ['🚪', 'двері', 'rectangle'], ['📱', 'телефон', 'rectangle'], ['📺', 'телевізор', 'rectangle'], ['🍫', 'шоколадка', 'rectangle'], ['🧱', 'цегла', 'rectangle'],
-  ['🧇', 'вафля', 'square'], ['🪟', 'вікно', 'square'],
-  ['🎲', 'кубик', 'cube'], ['🧊', 'крижинка', 'cube'], ['📦', 'коробка', 'cube'], ['🎁', 'подарунок', 'cube'],
-  ['⚽', 'м’яч', 'sphere'], ['🍊', 'апельсин', 'sphere'], ['🌍', 'Земля', 'sphere'], ['🎈', 'кулька', 'sphere'], ['🏀', 'баскетбол', 'sphere'],
-  ['🥫', 'консерва', 'cylinder'], ['🥁', 'барабан', 'cylinder'], ['🛢️', 'бочка', 'cylinder'], ['🔋', 'батарейка', 'cylinder']
-];
-
-function cObject(c) {
-  const [e, name, key] = pick(OBJECTS);
-  let opts;
-  if (c.t < 0.55) opts = SHAPES[key].flat ? FLAT : SOLID;
-  else opts = [key].concat(shuffle(FLAT.concat(SOLID).filter((k) => k !== key)).slice(0, 3));
-  return {
-    key: `ob_${e}`,
-    text: 'На яку фігуру схожий предмет?',
-    visual: `<div class="obj">${bigEmoji(e)}<small>${name}</small></div>`,
-    options: nameOptions(opts),
-    correct: key,
-    hintText: SHAPES[key].hint,
-    hintVisual: svgOf(key, {}, 'shape')
-  };
-}
-
-function cFlatSolid(c) {
-  const wantSolid = Math.random() < 0.5;
-  const right = pick(wantSolid ? SOLID : FLAT);
-  const wrongPool = wantSolid ? FLAT : SOLID;
-  const others = shuffle(wrongPool).slice(0, 3);
-  const keys = shuffle([right].concat(others));
-  const o = {};
-  keys.forEach((k) => { o[k] = SHAPES[k].flat ? look(k, c) : {}; });
-  return {
-    key: `fs_${wantSolid ? 's' : 'f'}_${keys.join('')}`,
-    text: wantSolid ? 'Яка фігура об’ємна?' : 'Яка фігура плоска?',
-    visual: '',
-    options: keys.map((k) => ({ html: svgOf(k, o[k], 'ans-svg'), value: k })),
-    correct: right,
-    hintText: wantSolid ? 'Об’ємну можна узяти в руки.' : 'Плоска — як малюнок на папері.',
-    hintVisual: bigEmoji(wantSolid ? '🎲' : '📄')
-  };
-}
-
-function cOdd(c) {
-  const solid = c.t > 0.6 && Math.random() < 0.3;
-  const pool = solid ? SOLID : FLAT;
-  const a = pick(pool);
-  const b = pick(pool.filter((k) => k !== a));
-  const pos = rnd(0, 3);
-  const opts = [], looks = [];
-  for (let i = 0; i < 4; i++) {
-    const k = i === pos ? b : a;
-    const o = solid ? { hue: pick(HUES) } : look(k, c);
-    looks.push(solid ? o.hue : lookKey(o));
-    opts.push({ html: svgOf(k, o, 'ans-svg'), value: String(i) });
-  }
-  return {
-    key: `od_${a}_${b}_${pos}_${looks.join('-')}`,
-    text: 'Яка фігура зайва?',
-    visual: '',
-    options: opts,
-    correct: String(pos),
-    hintText: 'Знайди ту, що не схожа на інші.',
-    hintVisual: ''
-  };
-}
-
-/* ----- сцени з підрахунком ----- */
-function sceneField(items, numbered) {
-  let s = '<svg class="field" viewBox="0 0 340 140" role="img" aria-label="Малюнок з фігурами">';
-  let n = 0;
-  items.forEach((it) => {
-    const inner = SHAPES[it.key].flat ? flatInner(it.key, { col: TYPE_COLOR[it.key], rot: it.rot }) : '';
-    s += `<g transform="translate(${it.x} ${it.y}) scale(.5)">${inner}</g>`;
-    if (numbered && it.mark) { n++; s += `<text x="${it.x + 25}" y="${it.y + 33}" text-anchor="middle" font-size="22" font-weight="800" fill="#24304a">${n}</text>`; }
+/* Повертає список нових значків */
+function checkAchievements() {
+  const S = playerStats();
+  const fresh = [];
+  ACHIEVEMENTS.forEach((a) => {
+    if (G.badges[a.id]) return;
+    let ok = false;
+    try { ok = !!a.check(S); } catch (e) { ok = false; }
+    if (ok) { G.badges[a.id] = dayKey(new Date()); fresh.push(a); Hooks.emit('badge:earned', { id: a.id }); }
   });
-  return s + '</svg>';
+  return fresh;
 }
 
-function layout(list) {
-  const cols = 6, cw = 56, ch = 66;
-  const slots = shuffle(Array.from({ length: cols * 2 }, (_, i) => i)).slice(0, list.length);
-  return list.map((key, i) => {
-    const s = slots[i];
-    return { key, x: (s % cols) * cw + 4 + rnd(-2, 2), y: Math.floor(s / cols) * ch + 4 + rnd(-2, 2), rot: key === 'triangle' && Math.random() < 0.4 ? 180 : 0 };
-  });
-}
+/* ==========================================================
+   ЗБЕРЕЖЕННЯ
+   ========================================================== */
+const LEGACY_COURSES = { 1: 'math1-forest', 2: 'math1-scales', 3: 'math1-units', 4: 'math1-castle' };
+const ID_RE = /^[a-z0-9_-]{1,60}$/i;
+const LEGACY_WALLET = 'school-1';   // усі старі розділи були з математики 1 класу
 
-function cCount(c) {
-  const target = pick(FLAT);
-  const n = clamp(rnd(2, 3 + Math.floor(c.t * 5)), 2, 7);
-  const others = rnd(2, 4);
-  const list = [];
-  for (let i = 0; i < n; i++) list.push(target);
-  for (let i = 0; i < others; i++) list.push(pick(FLAT.filter((k) => k !== target)));
-  const field = layout(shuffle(list));
-  const marked = field.map((it) => Object.assign({}, it, { mark: it.key === target }));
+function snapshot() {
   return {
-    key: `ct_${target}_${n}_${field.map((f) => f.x + '.' + f.y).join('')}`,
-    text: `Скільки тут: ${SHAPES[target].name === 'круг' ? 'кругів' : SHAPES[target].name === 'трикутник' ? 'трикутників' : SHAPES[target].name === 'квадрат' ? 'квадратів' : 'прямокутників'}?`,
-    visual: sceneField(field, false),
-    options: numOptions(n, { lo: 1, hi: 9 }),
-    correct: String(n),
-    hintText: 'Рахуй по одному. Нумерація допоможе.',
-    hintVisual: sceneField(marked, true),
-    hintReplace: true
+    v: STATE_VERSION, app: 'math-owl',
+    nav: G.nav, character: G.character, wornBy: G.wornBy,
+    prog: G.prog, seen: G.seen,
+    wallet: G.wallet, earned: G.earned, earnedExtra: G.earnedExtra, spent: G.spent,
+    owned: G.owned, jokesSeen: G.jokesSeen, streak: G.streak, badges: G.badges,
+    soundOn: G.soundOn, sinceExport: G.sinceExport
   };
 }
 
-/* Потяг: вагони — прямокутники, колеса — кола. Будиночки: квадрат + трикутник */
-function trainSVG(n) {
-  const w = 62, W = 20 + n * (w + 8);
-  let s = `<svg class="field" viewBox="0 0 ${Math.max(W, 200)} 110" role="img" aria-label="Потяг">`;
-  for (let i = 0; i < n; i++) {
-    const x = 10 + i * (w + 8);
-    s += `<rect x="${x}" y="20" width="${w}" height="46" rx="4" fill="#81c784" stroke="#2e7d32" stroke-width="3"/>`;
-    s += `<rect x="${x + 10}" y="30" width="16" height="14" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>`;
-    s += `<circle cx="${x + 16}" cy="80" r="11" fill="#ffd54f" stroke="#f9a825" stroke-width="3"/>`;
-    s += `<circle cx="${x + w - 16}" cy="80" r="11" fill="#ffd54f" stroke="#f9a825" stroke-width="3"/>`;
-    if (i < n - 1) s += `<line x1="${x + w}" y1="56" x2="${x + w + 8}" y2="56" stroke="#546e7a" stroke-width="4"/>`;
-  }
-  return s + '</svg>';
+function resetProgress() {
+  ['prog', 'seen', 'wallet', 'earned', 'earnedExtra', 'spent', 'wornBy', 'badges'].forEach((k) => { G[k] = {}; });
+  G.owned = []; G.jokesSeen = []; G.streak = { days: 0, last: '' }; G.sinceExport = 0;
+  G.nav = ROOT_ID; G.character = 'owl';
+  Object.keys(seenSets).forEach((k) => delete seenSets[k]);
 }
 
-function housesSVG(n) {
-  const w = 54, W = 20 + n * (w + 12);
-  let s = `<svg class="field" viewBox="0 0 ${Math.max(W, 200)} 110" role="img" aria-label="Будиночки">`;
-  for (let i = 0; i < n; i++) {
-    const x = 10 + i * (w + 12);
-    s += `<rect x="${x}" y="52" width="${w}" height="48" fill="#64b5f6" stroke="#1565c0" stroke-width="3"/>`;
-    s += `<polygon points="${x - 4},52 ${x + w / 2},12 ${x + w + 4},52" fill="#ff8a65" stroke="#d84315" stroke-width="3" stroke-linejoin="round"/>`;
-    s += `<rect x="${x + w / 2 - 8}" y="70" width="16" height="30" fill="#ffd54f" stroke="#f9a825" stroke-width="2"/>`;
-  }
-  return s + '</svg>';
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return;
+    applyState(JSON.parse(raw));
+  } catch (e) { /* localStorage недоступний або дані пошкоджені — граємо з нуля */ }
 }
 
-function cScene(c) {
-  const kind = pick(['train', 'houses']);
-  const n = rnd(2, 3 + Math.min(3, Math.floor(c.t * 4)));
-  if (kind === 'train') {
-    const wheels = Math.random() < 0.5;
-    const ans = wheels ? n * 2 : n;
-    return {
-      key: `tr_${n}_${wheels ? 'w' : 'v'}`,
-      text: wheels ? 'Скільки кругів-коліс у потяга?' : 'Скільки вагонів-прямокутників?',
-      visual: trainSVG(n),
-      options: numOptions(ans, { lo: 1, hi: 14 }),
-      correct: String(ans),
-      hintText: wheels ? 'У кожного вагона 2 колеса.' : 'Рахуй вагони по одному.',
-      hintVisual: ''
+/* Заповнює G із збережених даних. Невідомі id (з новіших версій) НЕ стираємо. */
+function applyState(s) {
+  try {
+    if (!s || typeof s !== 'object') throw new Error('bad');
+    const ver = Number(s.v) || 1;
+    const cid = (k) => (LEGACY_COURSES[k] || (ID_RE.test(String(k)) ? String(k) : null));
+    const nonNeg = (x) => (Number.isFinite(x) && x >= 0 ? Math.floor(x) : 0);
+    const mapNum = (src, dst, keyFn) => {
+      if (!src || typeof src !== 'object') return;
+      Object.keys(src).forEach((k) => { const id = keyFn(k); if (id) dst[id] = Math.max(dst[id] || 0, nonNeg(src[k])); });
     };
-  }
-  const roofs = Math.random() < 0.5;
-  return {
-    key: `hs_${n}_${roofs ? 'r' : 'q'}`,
-    text: roofs ? 'Скільки дахів-трикутників?' : 'Скільки стін-квадратів?',
-    visual: housesSVG(n),
-    options: numOptions(n, { lo: 1, hi: 9 }),
-    correct: String(n),
-    hintText: 'Рахуй будиночки по одному.',
-    hintVisual: ''
-  };
+
+    if (Number.isFinite(s.sinceExport) && s.sinceExport >= 0) G.sinceExport = Math.floor(s.sinceExport);
+
+    /* прогрес по розділах */
+    const mergeProg = (id, src) => {
+      if (!id || !src || typeof src !== 'object') return;
+      Object.keys(src).forEach((k) => {
+        const kk = Number(k), r = clamp(Math.floor(Number(src[k]) || 0), 0, 3);
+        if (Number.isInteger(kk) && kk >= 1 && r > 0) progOf(id)[kk] = Math.max(progOf(id)[kk] || 0, r);
+      });
+    };
+    if (s.prog && typeof s.prog === 'object') Object.keys(s.prog).forEach((k) => mergeProg(cid(k), s.prog[k]));
+    else if (s.best && typeof s.best === 'object') Object.keys(s.best).forEach((k) => mergeProg(cid(k), { 1: s.best[k] }));
+    if (s.seen && typeof s.seen === 'object') {
+      Object.keys(s.seen).forEach((k) => {
+        const id = cid(k);
+        if (id && Array.isArray(s.seen[k])) G.seen[id] = s.seen[k].filter((x) => typeof x === 'string').slice(-seenCapOf(id));
+      });
+    }
+
+    /* гаманці */
+    if (ver >= 4) {
+      mapNum(s.wallet, G.wallet, (k) => (ID_RE.test(k) ? k : null));
+      mapNum(s.earned, G.earned, (k) => (ID_RE.test(k) ? k : null));
+      mapNum(s.earnedExtra, G.earnedExtra, (k) => (ID_RE.test(k) ? k : null));
+      mapNum(s.spent, G.spent, (k) => (ID_RE.test(k) ? k : null));
+    } else {
+      /* v1–v3: одна загальна кількість зірочок → гаманець «1 клас» */
+      const bal = nonNeg(s.stars);
+      G.wallet[LEGACY_WALLET] = Math.max(G.wallet[LEGACY_WALLET] || 0, bal);
+      const spentEst = (Array.isArray(s.owned) ? s.owned : []).reduce((t, k) => t + ((ITEM_BY_ID[k] && ITEM_BY_ID[k].price) || 0), 0);
+      G.spent[LEGACY_WALLET] = Math.max(G.spent[LEGACY_WALLET] || 0, spentEst);
+      G.earnedExtra[LEGACY_WALLET] = Math.max(G.earnedExtra[LEGACY_WALLET] || 0, bal + spentEst);
+    }
+
+    /* куплене та одягнене */
+    if (Array.isArray(s.owned)) G.owned = [...new Set(s.owned.filter((k) => typeof k === 'string' && ID_RE.test(k)))];
+    const wearOf = (list) => {
+      const used = {};
+      return (Array.isArray(list) ? list : []).filter((k) => {
+        if (!G.owned.includes(k) || !ITEM_BY_ID[k]) return false;
+        const sl = ITEM_BY_ID[k].slot;
+        if (used[sl]) return false;
+        used[sl] = true;
+        return true;
+      });
+    };
+    if (ver >= 4 && s.wornBy && typeof s.wornBy === 'object') {
+      Object.keys(s.wornBy).forEach((ch) => { if (ID_RE.test(ch)) G.wornBy[ch] = wearOf(s.wornBy[ch]); });
+    } else if (Array.isArray(s.worn)) {
+      G.wornBy.owl = wearOf(s.worn);
+    }
+
+    if (typeof s.character === 'string' && CHARACTER_BY_ID[s.character]) G.character = s.character;
+    if (typeof s.nav === 'string' && NODES[s.nav]) G.nav = s.nav;
+    else if (ver < 4 && Number.isInteger(s.grade) && NODES['school-' + s.grade]) G.nav = 'school-' + s.grade;
+
+    if (Array.isArray(s.jokesSeen)) G.jokesSeen = s.jokesSeen.filter((i) => Number.isInteger(i) && i >= 0 && i < JOKES.length);
+    if (s.streak && typeof s.streak === 'object') {
+      G.streak = { days: nonNeg(s.streak.days), last: /^\d{4}-\d{2}-\d{2}$/.test(String(s.streak.last)) ? String(s.streak.last) : '' };
+    }
+    if (s.badges && typeof s.badges === 'object') {
+      Object.keys(s.badges).forEach((k) => { if (ID_RE.test(k)) G.badges[k] = String(s.badges[k]).slice(0, 10); });
+    }
+    if (typeof s.soundOn === 'boolean') G.soundOn = s.soundOn;
+  } catch (e) { /* дані пошкоджені — граємо з того, що вдалося прочитати */ }
 }
 
-/* Продовж ряд */
-function cPattern(c) {
-  const pool = shuffle(FLAT);
-  const A = pool[0], B = pool[1], C = pool[2];
-  const kinds = [['AB', [A, B, A, B, A], B]];
-  if (c.t >= 0.6) kinds.push(['AAB', [A, A, B, A, A], B]);
-  if (c.t >= 0.75) kinds.push(['ABC', [A, B, C, A, B], C]);
-  const [name, seq, ans] = pick(kinds);
-  const cell = (k) => svgOf(k, { col: TYPE_COLOR[k] }, 'ans-svg');
-  const opts = shuffle([ans].concat(FLAT.filter((k) => k !== ans)).slice(0, 3));
-  if (!opts.includes(ans)) opts[0] = ans;
-  return {
-    key: `pt_${name}_${seq.join('')}`,
-    text: 'Яка фігура наступна?',
-    visual: seq.map(cell).join('') + qMark,
-    options: shuffle(opts).map((k) => ({ html: svgOf(k, { col: TYPE_COLOR[k] }, 'ans-svg'), value: k })),
-    correct: ans,
-    hintText: 'Знайди, що повторюється.',
-    hintVisual: ''
-  };
-}
-
-function castleTask(t) {
-  const c = { t };
-  const fn = weighted([
-    [t < 0.45 ? 4 * (1 - t * 1.6) + 0.3 : 0.8, cIdentFlat],
-    [t < 0.12 ? 0 : (t < 0.6 ? 3 : 1.5), cIdentSolid],
-    [t < 0.02 ? 0 : (t < 0.55 ? 2 : 1), cFind],
-    [t < 0.20 ? 0 : 1.2, cSides],
-    [t < 0.07 ? 0 : 2.6, cObject],
-    [t < 0.25 ? 0 : 1.8, cFlatSolid],
-    [t < 0.38 ? 0 : 2, cOdd],
-    [t < 0.32 ? 0 : (t < 0.6 ? 2 : 2.8), cCount],
-    [t < 0.50 ? 0 : 2.2, cPattern],
-    [t < 0.55 ? 0 : 2.4, cScene]
-  ]);
-  return fn(c);
+function saveState() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(snapshot())); } catch (e) { /* приватний режим тощо */ }
 }
 
 /* ==========================================================
-   ВИБІР ЗАВДАННЯ
-   level 1–4, sub 1–20, i 0–9.
-   seen — Set ключів уже показаних завдань цієї локації:
-   нове завдання вибираємо так, щоб воно не повторювалось.
+   ЗБЕРЕЖЕННЯ ПРОГРЕСУ У ФАЙЛ
    ========================================================== */
-const MAKERS = { 1: forestTask, 2: scalesTask, 3: unitsTask, 4: castleTask };
-
-function makeTask(level, sub, i, seen) {
-  const t = clamp((sub - 1 + i / 10) / 20, 0, 0.999);
-  const maker = MAKERS[level];
-  let task, tries = 0;
-  do { task = maker(t); tries++; } while (seen.has(task.key) && tries < 80);
-  task.repeat = seen.has(task.key);
-  seen.delete(task.key);   // щоб ключ став «найновішим» у порядку вставки
-  seen.add(task.key);
-  return task;
+function exportProgress() {
+  const data = JSON.stringify(snapshot());
+  const d = new Date();
+  const name = `sova-progress-${dayKey(d)}.json`;
+  const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  G.sinceExport = 0;
+  saveState();
+  $('win-save').hidden = true;
+  $('progress-msg').classList.remove('bad');
+  $('progress-msg').textContent = `✅ Збережено у файл «${name}». Покладіть його в надійне місце.`;
+  say(lineOf(['Збережено! Тепер усе надійно.', 'Готово! Прогрес у безпеці.']));
 }
+
+function importProgress(file) {
+  const msg = $('progress-msg');
+  if (!file) return;
+  const r = new FileReader();
+  r.onload = () => {
+    try {
+      const s = JSON.parse(String(r.result));
+      if (!s || ![1, 2, 3, 4].includes(Number(s.v)) || !s.prog || !Array.isArray(s.owned)) throw new Error('format');
+      resetProgress();
+      applyState(s);
+      saveState();
+      refreshCharacter();
+      applyWorn(); updateStarsUI(false); renderNav(); renderShop();
+      msg.classList.remove('bad');
+      msg.textContent = '✅ Прогрес завантажено!';
+      say(lineOf(['О, усе на місці!', 'Прогрес повернувся додому!']));
+    } catch (e) {
+      msg.classList.add('bad'); msg.textContent = '⚠️ Це не схоже на файл прогресу з цієї гри.';
+    }
+  };
+  r.onerror = () => { msg.classList.add('bad'); msg.textContent = '⚠️ Не вдалося прочитати файл.'; };
+  r.readAsText(file);
+}
+
+function initProgressUI() {
+  const open = () => { SFX.click(); $('progress-msg').textContent = ''; $('progress-msg').classList.remove('bad'); openModal('modal-progress'); };
+  $('btn-progress').addEventListener('click', open);
+  $('btn-win-save').addEventListener('click', open);
+  $('btn-export').addEventListener('click', () => { SFX.click(); exportProgress(); });
+  $('btn-import').addEventListener('click', () => { SFX.click(); $('file-import').click(); });
+  $('file-import').addEventListener('change', (e) => { importProgress(e.target.files[0]); e.target.value = ''; });
+}
+
+/* ==========================================================
+   ЗВУКИ (Web Audio API, без зовнішніх файлів)
+   ========================================================== */
+let audioCtx = null;
+
+function getCtx() {
+  if (!G.soundOn) return null;
+  try {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      audioCtx = new AC();
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+  } catch (e) {
+    return null;
+  }
+}
+
+function tone(freq, delay, dur, type, vol) {
+  const c = getCtx();
+  if (!c) return;
+  const t = c.currentTime + delay;
+  const osc = c.createOscillator();
+  const g = c.createGain();
+  osc.type = type || 'sine';
+  osc.frequency.setValueAtTime(freq, t);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol || 0.15, t + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(g);
+  g.connect(c.destination);
+  osc.start(t);
+  osc.stop(t + dur + 0.05);
+}
+
+const SFX = {
+  click()   { tone(520, 0, 0.08, 'triangle', 0.12); },
+  correct() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * 0.09, 0.28, 'sine', 0.2)); },
+  soft()    { tone(392, 0, 0.18, 'sine', 0.13); tone(330, 0.16, 0.3, 'sine', 0.11); },
+  coin()    { tone(988, 0, 0.09, 'square', 0.06); tone(1319, 0.09, 0.24, 'square', 0.06); },
+  win()     { [523.25, 659.25, 783.99, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => tone(f, i * 0.12, 0.32, 'triangle', 0.2)); },
+  buy()     { [659.25, 880, 1174.7].forEach((f, i) => tone(f, i * 0.08, 0.25, 'sine', 0.18)); }
+};
+
+
+/* ==========================================================
+   ГОЛОС ПОМІЧНИКА.
+   VOICE — «поточні» репліки: загальні (нейтральні) ← репліки персонажа ← репліки стадії.
+   Рядки можуть містити {nom} {gen} {dat} {acc} {ins} — ім'я помічника у відмінках.
+   ========================================================== */
+
+const VOICE = {};
+
+const GENERIC_VOICE = {
+  hello: ['Привіт! Я {nom}. Граємо?', 'О, ти прийшов! Починаємо?', 'Привіт! Обирай розділ — і вперед.'],
+  praise: ['Правильно!', 'Молодець!', 'Чудово! Так тримати!', 'Класно!', 'Ти розумник!', 'Супер! Ще одне!', 'Влучно!', 'Так і є!'],
+  wrong1: ['Майже! Глянь на підказку.', 'Нічого, спробуй ще раз!', 'Ти близько. Подумай ще.', 'Не поспішай. Ти зможеш!'],
+  wrong2: ['Прочитай підказку уважно — вона допоможе.', 'Спробуй ще раз, не здавайся!', 'Подумай ще трохи.'],
+  wrong3: ['Я прибрав{ins} одну зайву відповідь. Далі сам!', 'Одну неправильну відповідь забрано. Вибирай!'],
+  hintAsk: ['Ось підказка!', 'Дивись уважно — тут є підказка.', 'Підказка — це нормально. Користуйся!'],
+  nudge: ['Я тут. Не поспішай.', 'Подумай не поспішаючи.', 'Можна натиснути підказку.', 'Тримаю кулаки!'],
+  intro: ['Почнемо? Я поруч.', 'Ну що, вперед!', 'Думай не поспішаючи.'],
+  riddleWrong: ['Не зовсім. Спробуй ще!', 'Ні, але ти молодець, що пробуєш!', 'Майже! Подумай ще.'],
+  winLine: ['Рівень пройдено!', 'Чудова робота!', 'Ти зробив це!'],
+  bonusBack: ['Гарна гра! Що далі?', 'Розім’ялись. Продовжуємо?'],
+  mapBack: ['Обирай, куди підемо.', 'Куди далі? Обирай!'],
+  subsBack: ['Обери рівень.', 'Який рівень проходимо?'],
+  shopIn: ['Ласкаво просимо до крамнички!', 'Подивись, що тут є.'],
+  shopLocked: (n, place) => `Спершу збери ще ${n} ⭐ у «${place}».`,
+  shopPoor: (n, cur) => `Ще ${n} ${cur || '⭐'} — і це буде твоє.`,
+  unwear: ['Гаразд, знімаю.', 'Зняв{ins}. Можна одягнути знову.'],
+  rewear: ['Гарно виглядає!', 'Це мені личить.'],
+  owlTap: ['Привіт! Я тут.', 'Хочеш підказку? Вона є внизу.', 'Ти молодець, що вчишся!', 'Сьогодні гарний день для зірочок.'],
+  owlTapMany: ['Лоскотно! Давай краще вчитись.', 'Ха-ха, ще раз тицьнеш — засміюся!'],
+  levelTips: ['Думай не поспішаючи.', 'Підказка завжди поруч — тицьни кнопку.', 'Спробуй ще раз, якщо не вийшло.'],
+  grow: ['Я вже підріс! Це завдяки тобі.', 'Дякую, що вчишся зі мною — я дорослішаю!'],
+  streak: ['Ти граєш кілька днів поспіль! Так тримати!']
+};
+
+/* ---------- Поточний помічник ---------- */
+const CHAR = { id: '', def: null, stage: null };
+
+const cn = (s) => String(s).replace(/\{(nom|gen|dat|acc|ins)\}/g, (m, k) => (CHAR.def ? CHAR.def.name[k] : ''));
+
+function rebuildVoice() {
+  Object.keys(VOICE).forEach((k) => delete VOICE[k]);
+  const merged = Object.assign({}, GENERIC_VOICE, CHAR.def ? CHAR.def.voice : {}, CHAR.stage && CHAR.stage.voice ? CHAR.stage.voice : {});
+  Object.keys(merged).forEach((k) => { VOICE[k] = merged[k]; });
+}
+
+/* Репліка з шаблонами імені */
+const lineOf = (arr) => cn(pick(arr));
 
 /* ==========================================================
    ЧАСТИНА C: бонус після кожного підрівня.
@@ -1453,14 +2490,14 @@ function makeTask(level, sub, i, seen) {
    ========================================================== */
 
 const JOKES = [
-  { k: 'joke', t: '— Чому Сова не боїться темряви? — Бо вночі вона бачить найкраще!' },
+  { k: 'joke', t: '— Чому Сова не боїться темряви? — Бо вночі вона бачить найкраще!', only: 'owl' },
   { k: 'joke', t: 'Кіт сидить біля комп’ютера. — Що ти робиш? — Ловлю мишку!' },
   { k: 'joke', t: '— Чому слон має великі вуха? — Щоб чути, як мишка просить: «Не наступи!»' },
   { k: 'joke', t: '— Чому ведмідь узимку спить? — Бо йому сниться літній мед!' },
-  { k: 'joke', t: '— Що каже Сова, коли їй дарують подарунок? — У-у-у, дякую!' },
+  { k: 'joke', t: '— Що каже Сова, коли їй дарують подарунок? — У-у-у, дякую!', only: 'owl' },
   { k: 'joke', t: '— Чому равлик такий повільний? — Бо несе весь свій дім на спині!' },
   { k: 'joke', t: '— Чому жабка добре стрибає? — Бо вчиться: раз, два, три — стриб!' },
-  { k: 'joke', t: '— Хто в лісі найрозумніший? — Сова! Вона завжди каже: «У-у-умно!»' },
+  { k: 'joke', t: '— Хто в лісі найрозумніший? — Сова! Вона завжди каже: «У-у-умно!»', only: 'owl' },
   { k: 'joke', t: 'Рибка питає маму: — Чому вода мокра? — Бо вона не вміє сушитися!' },
   { k: 'joke', t: '— Що робить годинник, коли втомився? — Каже: «Час відпочити!»' },
   { k: 'joke', t: '— Чому курка перейшла дорогу? — Щоб потрапити на інший бік!' },
@@ -1485,10 +2522,10 @@ const JOKES = [
   { k: 'riddle', q: 'Скільки ніжок у двох курочок?', a: 'Чотири!', ok: ['4', 'чотири'], h: 'У курочки дві ніжки. Додай ще дві.', n: 4 },
   { k: 'riddle', q: 'Сидить дід у сто шуб одягнений. Хто його роздягає, той сльози проливає. Що це?', a: 'Цибуля!', ok: ['цибуля', 'цибулина'], h: 'Від неї плачуть, а в борщі смачна.' },
 
-  { k: 'fact', t: 'Сова може повернути голову майже на 270 градусів!' },
-  { k: 'fact', t: 'Сови літають майже безшумно. Тихо-тихо!' },
-  { k: 'fact', t: 'Є сови завбільшки з горобця!' },
-  { k: 'fact', t: 'Сови полюють уночі, а вдень відпочивають.' },
+  { k: 'fact', t: 'Сова може повернути голову майже на 270 градусів!', only: 'owl' },
+  { k: 'fact', t: 'Сови літають майже безшумно. Тихо-тихо!', only: 'owl' },
+  { k: 'fact', t: 'Є сови завбільшки з горобця!', only: 'owl' },
+  { k: 'fact', t: 'Сови полюють уночі, а вдень відпочивають.', only: 'owl' },
   { k: 'fact', t: 'У жирафа довга шия, а кісточок у ній сім — як у людини!' },
   { k: 'fact', t: 'У восьминога вісім «рук». Порахуй: раз, два… вісім!' },
   { k: 'fact', t: 'Метелики відчувають смак лапками!' },
@@ -1497,8 +2534,8 @@ const JOKES = [
   { k: 'fact', t: 'У павука вісім лапок, а в комахи — шість.' },
   { k: 'fact', t: 'Деякі сонечка мають сім цяточок.' },
   { k: 'fact', t: 'Слон хоботом і п’є воду, і обіймає друзів!' },
-  { k: 'fact', t: 'Совам не потрібні окуляри, але мені вони личать!' },
-  { k: 'fact', t: 'Очі в сови не крутяться. Тому вона крутить головою!' }
+  { k: 'fact', t: 'Совам не потрібні окуляри, але мені вони личать!', only: 'owl' },
+  { k: 'fact', t: 'Очі в сови не крутяться. Тому вона крутить головою!', only: 'owl' },
 ];
 
 /* ---------- Розпізнавання відповіді на загадку ---------- */
@@ -1561,8 +2598,10 @@ const Voice = {
 };
 
 function nextJoke() {
-  let pool = JOKES.map((_, i) => i).filter((i) => !G.jokesSeen.includes(i));
-  if (!pool.length) { G.jokesSeen = []; pool = JOKES.map((_, i) => i); }
+  /* жарти про сову показуємо лише коли помічник — Сова */
+  const fits = (j) => !j.only || j.only === G.character;
+  let pool = JOKES.map((_, i) => i).filter((i) => fits(JOKES[i]) && !G.jokesSeen.includes(i));
+  if (!pool.length) { G.jokesSeen = []; pool = JOKES.map((_, i) => i).filter((i) => fits(JOKES[i])); }
   const i = pick(pool);
   G.jokesSeen.push(i);
   saveState();
@@ -1572,17 +2611,19 @@ function nextJoke() {
 const GAME_IDS = ['memory', 'feed', 'simon', 'stars', 'balloons', 'seek'];
 const GAME_INFO = {
   memory:   { title: 'Знайди пари',      hint: 'Відкривай по дві картки.' },
-  feed:     { title: 'Нагодуй Сову',     hint: 'Тицяй на смаколики для Сови.' },
-  simon:    { title: 'Повтори за Совою', hint: 'Дивись, слухай і повтори.' },
+  feed:     { title: 'Нагодуй {acc}',    hint: 'Тицяй на смаколики для {gen}.' },
+  simon:    { title: 'Повтори за {ins}', hint: 'Дивись, слухай і повтори.' },
   stars:    { title: 'Збери зірочки',    hint: 'Торкнись усіх зірочок.' },
   balloons: { title: 'Лопни кульки',     hint: 'Лопай від меншого до більшого.' },
-  seek:     { title: 'Де Сова?',         hint: 'Знайди Сову в кущах.' }
+  seek:     { title: 'Де {nom}?',         hint: 'Знайди {acc} в кущах.' }
 };
 
 /* Який бонус після підрівня: непарні — жарт, парні — гра (ігри чергуються) */
 function bonusPlan(level, sub) {
   if (sub % 2 === 1) return { type: 'joke' };
-  return { type: 'game', id: GAME_IDS[(sub / 2 - 1 + level * 2) % GAME_IDS.length] };
+  let h = 0;
+  String(level).split('').forEach((ch) => { h = (h * 31 + ch.charCodeAt(0)) % 9973; });
+  return { type: 'game', id: GAME_IDS[(sub / 2 - 1 + h) % GAME_IDS.length] };
 }
 
 function el(tag, cls, html) {
@@ -1632,7 +2673,7 @@ function gameMemory(root, api) {
 function gameFeed(root, api) {
   const FOOD = ['🐭', '🐛', '🦗'];
   const JUNK = ['🍕', '🍦', '🧸', '🍭', '🍟', '🍩'];
-  const owl = el('div', 'feed-owl', '🦉');
+  const owl = el('div', 'feed-owl', CHAR.def.icon);
   const count = el('div', 'feed-count', 'Нагодовано: 0 / 5');
   const row = el('div', 'feed-row');
   root.appendChild(owl); root.appendChild(count); root.appendChild(row);
@@ -1652,11 +2693,11 @@ function gameFeed(root, api) {
           count.textContent = `Нагодовано: ${fed} / 5`;
           owl.classList.remove('cheer'); void owl.offsetWidth; owl.classList.add('cheer');
           api.say('Ням-ням!');
-          if (fed >= 5) api.win('Сова наїлась!'); else round();
+          if (fed >= 5) api.win(cn('{nom} наїлася!')); else round();
         } else {
           b.classList.add('hint'); b.disabled = true;
           SFX.soft();
-          api.say('Ні-ні, це не для Сови!');
+          api.say(cn('Ні-ні, це не для {gen}!'));
         }
       });
       row.appendChild(b);
@@ -1786,13 +2827,13 @@ function gameSeek(root, api) {
       b.addEventListener('click', () => {
         if (b.disabled) return;
         if (i === hide) {
-          b.textContent = '🦉';
+          b.textContent = CHAR.def.icon;
           b.classList.add('found');
           tone(784, 0, 0.25, 'sine', 0.2);
           row.querySelectorAll('button').forEach((x) => { x.disabled = true; });
           round++;
           api.say('Знайшов!');
-          if (round >= ROUNDS) api.win('Ти знайшов Сову!');
+          if (round >= ROUNDS) api.win(cn('Ти знайшов {acc}!'));
           else api.later(setup, 1000);
         } else {
           b.textContent = '🍃';
@@ -1847,13 +2888,13 @@ const Bonus = {
     if (plan.type === 'joke') this.showJoke();
     else {
       const info = GAME_INFO[plan.id];
-      $('bonus-title').textContent = info.title;
-      $('bonus-hint').textContent = info.hint;
+      $('bonus-title').textContent = cn(info.title);
+      $('bonus-hint').textContent = cn(info.hint);
       GAME_FN[plan.id](body, this.api());
       /* Гра триває не довше ~45 с: без таймера на екрані Сова сама дякує й завершує */
       this.later(() => {
         if (this.finished) return;
-        $('bonus-hint').textContent = 'Сова дякує! Ти молодець!';
+        $('bonus-hint').textContent = cn('{nom} дякує! Ти молодець!');
         this.finish(1);
       }, 45000);
     }
@@ -1863,9 +2904,9 @@ const Bonus = {
     const j = nextJoke();
     this.current = j;
     this.revealed = false;
-    $('bonus-title').textContent = j.k === 'riddle' ? 'Загадка від Сови' : j.k === 'fact' ? 'Цікавий факт' : 'Жарт від Сови';
+    $('bonus-title').textContent = j.k === 'riddle' ? cn('Загадка від {gen}') : j.k === 'fact' ? 'Цікавий факт' : cn('Жарт від {gen}');
     const body = $('bonus-body');
-    body.innerHTML = '<div class="joke"><svg class="owl owl-joke" viewBox="0 -20 200 250" aria-hidden="true"><use href="#owl-art"/></svg>' +
+    body.innerHTML = '<div class="joke"><svg class="char char-joke" viewBox="0 -20 200 250" aria-hidden="true"><use href="#char-art"/></svg>' +
       '<div class="joke-bubble"><p class="joke-text"></p><p class="joke-answer" hidden></p></div></div>';
     body.querySelector('.joke-text').textContent = j.k === 'riddle' ? j.q : j.t;
     const more = $('bonus-more');
@@ -1888,7 +2929,7 @@ const Bonus = {
       <div class="riddle-row">
         <input class="riddle-input" type="text" inputmode="text" autocomplete="off" autocapitalize="off"
                maxlength="40" placeholder="Напиши відповідь…" aria-label="Відповідь">
-        <button class="mic-btn" type="button" title="Сказати голосом" aria-label="Сказати голосом">🎤</button>
+        <button class="mic-btn" type="button" title="Сказати відповідь голосом" aria-label="Сказати відповідь голосом">🎤 Сказати голосом</button>
         <button class="send-btn" type="button">Відповісти ✔</button>
       </div>
       <p class="riddle-feedback" role="status"></p>`);
@@ -1903,7 +2944,9 @@ const Bonus = {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(input.value); });
 
     if (!Voice.supported()) {
-      mic.hidden = true;
+      mic.disabled = true;
+      mic.title = 'Голос працює в Chrome або Edge';
+      fb.textContent = 'Голос тут не працює — напиши відповідь. (Голос є в Chrome та Edge.)';
     } else {
       mic.addEventListener('click', () => {
         if (this.revealed) return;
@@ -2015,239 +3058,73 @@ const Bonus = {
 };
 
 /* ==========================================================
-   ЧАСТИНА E: голос Сови-філософа та каталог аксесуарів.
-   Стиль: добра народна іронія, трохи «хутірського» гумору —
-   але без грубості й страшилок: це ж гра для семирічних.
+   КОНФЕТТІ ТА ЗІРОЧКИ
    ========================================================== */
+const CONFETTI_COLORS = ['#ff7043', '#ffca28', '#66bb6a', '#42a5f5', '#ab47bc', '#ec407a'];
+const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const VOICE = {
-  hello: ['Ну здрастуйте. Я Сова. Граємо?', 'О, прийшов! А я вже думала — дощ.', 'Привіт! Рахувати будемо чи філософствувати?'],
-  praise: [
-    'Ото ж бо! Правильно.', 'Оце голова! Не лише для шапки.', 'Так-так-так. Таки так!',
-    'Я навіть не здивувалась. Майже.', 'Ну ви подивіться на нього!', 'Оце діло! Заслужив зернятко.',
-    'Розумник. Весь в мене.', 'Бачу-бачу: геній у гнізді!'
-  ],
-  wrong1: [
-    'Ой, лишенько! Глянь на підказку.', 'Та ну, шо ти. Ще разочок!',
-    'Не те, але ти ж не здаєшся?', 'Майже! У мене бувало гірше.'
-  ],
-  wrong2: [
-    'Слухай уважно: двічі не кажу. Ну, кажу.', 'Подумай, пташеня. Думати — корисно.',
-    'Ото ж не вгадав. Читай підказку!'
-  ],
-  wrong3: [
-    'Ну добре, одну зайву приберу. Для рівноваги.', 'Бач, яка я добра. Одну неправильну забрала.'
-  ],
-  hintAsk: [
-    'Підказка? Прошу. Мудрість — безкоштовно.', 'Ну дивись, воно ж просте.',
-    'Тільки нікому не кажи, що я підказала.'
-  ],
-  nudge: [
-    'Ти там живий? Я вмію чекати.', 'Не поспішай. Вічність — довга штука.',
-    'Можна й подумати. Це не заборонено.', 'Тицьни підказку — вона не кусається.'
-  ],
-  intro: {
-    1: ['Рахуємо! Хто ж за нас порахує?', 'Горішки самі себе не порахують.', 'Ліс шумить, а ми лічимо.'],
-    2: ['Терези не брешуть. Майже ніколи.', 'Що більше — те більше. Така ось філософія.', 'Порівнюємо! Люди це люблять.'],
-    3: ['Міряємо все, що не втекло.', 'Гривня до гривні — буде касочка.', 'Сантиметр — штука серйозна.'],
-    4: ['Круг — він і в Африці круг.', 'У замку все гарне, а найбільше кути.', 'Фігури! Скажи ж, цікаво?']
-  },
-  riddleWrong: ['Хм, не те. Але думаєш ти гарно!', 'Ні-ні. Подумай ще, пташеня.', 'Ой, не вгадав. Бува й гірше!', 'Не-а. Але я не здаюсь, і ти не здавайся.'],
-  winLine: ['Ото ж! Рівень пройдено.', 'Нарешті! Я вже ледь не задрімала. Жартую.', 'Красиво зробив. Аж пір’я їжиться.'],
-  bonusBack: ['Гарна гра! А тепер — що далі?', 'Ну, розім’ялись. Продовжуємо?'],
-  mapBack: ['Обирай країну. Я не поспішаю.', 'Куди тепер? Усі дороги — до зірочок.'],
-  subsBack: ['Обери рівень. Тільки не всі одразу.', 'Рівень обираєш? Мудре діло.'],
-  shopIn: ['Заходь до крамнички! Ціни — в зірочках.', 'Тут усе для краси. Для моєї, звісно.'],
-  shopLocked: (n, place) => `Спершу збери ще ${n} ⭐ у країні «${place}». Така арифметика.`,
-  shopPoor: (n) => `Ще ${n} ⭐ — і воно твоє. Потерпи.`,
-  unwear: ['Гаразд, знімаю. Моди — вони такі.', 'Зняла. Знову гола… в сенсі, без капелюха.'],
-  rewear: ['О, знову воно! Ностальгія.', 'Гарно виглядає. Я б сказала — розкішно.'],
-  owlTap: [
-    'Чого тицяєш? Я ж не кнопка. Ну, трохи кнопка.',
-    'Чому сова мудра? Бо мовчить. Але не я.',
-    'Три плюс два — п’ять. Це я так, для настрою.',
-    'Ніч — не час для сну. Це час для арифметики.',
-    'Мама казала: «Рахуй до десяти». Я дорахувала до двадцяти!',
-    'Знаєш, що найкраще в математиці? Відповідь одна. Дуже зручно.',
-    'Горішок — це їжа. Два горішки — це вже порядок.',
-    'Помилки? Ні, не чула. Є лише «ще не вийшло».',
-    'Хороший день для зірочок, чи не так?'
-  ],
-  owlTapMany: ['Усе-усе, зараз полечу! Ні, не полечу.', 'Я ж не дзвінок. Хоча приємно.'],
-  levelTips: {
-    1: ['Не вмієш — рахуй на пальцях. Пальці — то арифмометр.', 'Стрибай через десяток, як через калюжу.', 'Додавання: було трохи, стало більше.'],
-    2: ['Рахуй спочатку, порівнюй потім. Так мудріше.', 'Дзьоб дивиться на більше число. Знак теж.', 'Знак «=» — це коли все чесно.'],
-    3: ['У метрі — сто сантиметрів. Нічого не вигадую.', 'Гривня тихо рахує, а копійка — ще тихіше.', 'Дециметр — це десять сантиметрів. Запиши на лобі.'],
-    4: ['У квадрата сторони однакові. Бо він справедливий.', 'Куля котиться. Куб — ні. Тому й куб.', 'Трикутник має три кути. Це не секрет.']
-  }
-};
+function celebrate(fromEl, big) {
+  const m = $('mascot-btn');
+  m.classList.remove('cheer');
+  void m.offsetWidth;
+  m.classList.add('cheer');
+  setTimeout(() => m.classList.remove('cheer'), 800);
 
-/* ---------- Каталог аксесуарів ----------
-   level — країна, в якій відкривається; need — скільки ⭐ треба мати в цій країні;
-   price — скільки зірочок із гаманця коштує. Слот = частина тіла; кожна країна
-   має свої слоти, тож можна одягнути по одному аксесуару з кожної країни. */
-const SHOP_LEVELS = {
-  1: { title: '🌳 Числовий ліс',       place: 'Числовий ліс',       slots: ['back'] },
-  2: { title: '⚖️ Терези порівняння',  place: 'Терези порівняння',  slots: ['face', 'ears'] },
-  3: { title: '📏 Країна величин',     place: 'Країна величин',     slots: ['neck'] },
-  4: { title: '🏰 Геометричний замок', place: 'Геометричний замок', slots: ['head'] }
-};
-
-const ITEMS = [
-  /* Числовий ліс — «на плечах» */
-  { id: 'leaf',      level: 1, slot: 'back', icon: '🍃', name: 'Листяні крильця',  price: 8,   need: 0,  line: 'Тепер я лісова. Майже фея.' },
-  { id: 'satchel',   level: 1, slot: 'back', icon: '👜', name: 'Сумка з горішками', price: 20,  need: 8,  line: 'Горішки — на чорний день. День сьогодні світлий.' },
-  { id: 'butterfly', level: 1, slot: 'back', icon: '🦋', name: 'Крила-метелика',   price: 50,  need: 22, line: 'Я метелик! Правда, важкий.' },
-  { id: 'fairy',     level: 1, slot: 'back', icon: '🧚', name: 'Чарівні крила',    price: 100, need: 42, line: 'Оце так розкіш. Прямо в казку!' },
-  /* Терези порівняння — «обличчя» та «вушка» */
-  { id: 'glasses',    level: 2, slot: 'face', icon: '🕶️', name: 'Окуляри',         price: 10,  need: 0,  line: 'Тепер я ще розумніша. Хоч куди!' },
-  { id: 'stargl',     level: 2, slot: 'face', icon: '🤩', name: 'Зоряні окуляри',  price: 18,  need: 6,  line: 'Бачу зірки. Не від болю — від краси.' },
-  { id: 'mustache',   level: 2, slot: 'face', icon: '🥸', name: 'Вуса',            price: 30,  need: 14, line: 'Серйозна сова з вусами. Бояться всі.' },
-  { id: 'monocle',    level: 2, slot: 'face', icon: '🧐', name: 'Монокль',         price: 55,  need: 26, line: 'Дивлюсь на тебе з великою повагою.' },
-  { id: 'shades',     level: 2, slot: 'face', icon: '😎', name: 'Круті окуляри',   price: 90,  need: 45, line: 'Ніч — а я в окулярах. Круто ж!' },
-  { id: 'headphones', level: 2, slot: 'ears', icon: '🎧', name: 'Навушники',       price: 25,  need: 10, line: 'Слухаю музику терезів: туп-туп.' },
-  /* Країна величин — «шия» */
-  { id: 'bowtie', level: 3, slot: 'neck', icon: '🎀', name: 'Метелик',          price: 15,  need: 0,  line: 'Оце я на прийомі! Подавайте горішки.' },
-  { id: 'scarf',  level: 3, slot: 'neck', icon: '🧣', name: 'Шарфик',           price: 20,  need: 5,  line: 'Тепло, як у бабусі на печі.' },
-  { id: 'tie',    level: 3, slot: 'neck', icon: '👔', name: 'Краватка',         price: 28,  need: 12, line: 'Тепер я при посаді. При якій — не скажу.' },
-  { id: 'tape',   level: 3, slot: 'neck', icon: '📏', name: 'Метр на шиї',      price: 48,  need: 24, line: 'Міряю все підряд. Навіть тебе.' },
-  { id: 'coins',  level: 3, slot: 'neck', icon: '🪙', name: 'Гривневе намисто', price: 70,  need: 36, line: 'Багата, як сова в казці!' },
-  { id: 'medal',  level: 3, slot: 'neck', icon: '🥇', name: 'Золота медаль',    price: 110, need: 50, line: 'Медаль! Ну, давно пора.' },
-  /* Геометричний замок — «голова» */
-  { id: 'hat',     level: 4, slot: 'head', icon: '🎉', name: 'Капелюшок',        price: 5,   need: 0,  line: 'Свято! Невідомо чиє, але свято.' },
-  { id: 'jester',  level: 4, slot: 'head', icon: '🤡', name: 'Ковпак блазня',    price: 22,  need: 8,  line: 'Дзень-дзелень! Королю — гарного дня.' },
-  { id: 'crown',   level: 4, slot: 'head', icon: '👑', name: 'Корона',           price: 40,  need: 15, line: 'Ваша Совість… тобто Високість!' },
-  { id: 'helmet',  level: 4, slot: 'head', icon: '🛡️', name: 'Лицарський шолом', price: 55,  need: 22, line: 'Ніхто не страшний, коли ти в шоломі.' },
-  { id: 'wizard',  level: 4, slot: 'head', icon: '🧙', name: 'Чарівний капелюх', price: 85,  need: 38, line: 'Абракадабра! Дві цукерки — і п’ять.' },
-  { id: 'bigcrown',level: 4, slot: 'head', icon: '🏆', name: 'Велика корона',    price: 120, need: 52, line: 'Тепер я королева лісу, замку й кухні.' }
-];
-
-const SLOTS = {};
-ITEMS.forEach((it) => { (SLOTS[it.slot] = SLOTS[it.slot] || []).push(it.id); });
-const ALL_ITEMS = ITEMS.map((it) => it.id);
-const ITEM_BY_ID = {};
-ITEMS.forEach((it) => { ITEM_BY_ID[it.id] = it; });
-
-/* ==========================================================
-   ЧАСТИНА D: рух гри — екрани, підрівні, зірочки, збереження,
-   звуки, конфетті, магазин.
-   ========================================================== */
-
-const TASKS_PER_SUB = 10;   // завдань у підрівні
-const SUBS = 20;            // підрівнів у кожній країні
-const SEEN_CAP = 160;       // скільки останніх завдань пам’ятаємо, щоб не повторювати
-const STORE_KEY = 'math-owl-v1';
-
-/* ---------- Стан гри ---------- */
-const G = {
-  stars: 0,                                  // зірочки в гаманці (для магазину)
-  prog: { 1: {}, 2: {}, 3: {}, 4: {} },      // prog[країна][підрівень] = найкращий рейтинг 1–3
-  seen: { 1: [], 2: [], 3: [], 4: [] },      // історія завдань (щоб не повторювались)
-  jokesSeen: [],                             // які жарти вже були
-  soundOn: true,
-  sinceExport: 0,                            // скільки підрівнів пройдено після останнього збереження у файл
-  owned: [],                                 // куплені аксесуари
-  worn: [],                                  // одягнені аксесуари
-  level: 0,                                  // поточна країна 1–4
-  sub: 0,                                    // поточний підрівень 1–20
-  index: 0,                                  // номер завдання 0–9
-  task: null,
-  tries: 0,
-  firstTry: 0,
-  earned: 0,
-  busy: false,
-  bonusDone: false,
-  nextOpen: false
-};
-
-const LEVEL_INFO = {
-  1: { title: '🌳 Числовий ліс',       intro: 'Рахуємо разом!' },
-  2: { title: '⚖️ Терези порівняння',  intro: 'Який знак поставити?' },
-  3: { title: '📏 Країна величин',     intro: 'Міряємо і купуємо!' },
-  4: { title: '🏰 Геометричний замок', intro: 'Шукаємо фігури!' }
-};
-
-
-/* Скільки зірочок потрібно в країні, щоб відкрити підрівень k */
-const SUB_NEED = (k) => (k <= 1 ? 0 : Math.floor((k - 1) * 1.5));
-
-function levelStars(lv) {
-  return Object.keys(G.prog[lv]).reduce((s, k) => s + (G.prog[lv][k] || 0), 0);
-}
-
-/* Підрівень відкритий, якщо пройдено попередній і зібрано достатньо зірочок */
-function isUnlocked(lv, k) {
-  if (k <= 1) return true;
-  return (G.prog[lv][k - 1] || 0) >= 1 && levelStars(lv) >= SUB_NEED(k);
-}
-
-/* ---------- Історія завдань ---------- */
-const seenSets = {};
-function seenSet(lv) {
-  if (!seenSets[lv]) seenSets[lv] = new Set(G.seen[lv]);
-  return seenSets[lv];
-}
-function syncSeen(lv) {
-  const s = seenSet(lv);
-  while (s.size > SEEN_CAP) s.delete(s.values().next().value);
-  G.seen[lv] = [...s];
-}
-
-/* ==========================================================
-   ЗВУКИ (Web Audio API, без зовнішніх файлів)
-   ========================================================== */
-let audioCtx = null;
-
-function getCtx() {
-  if (!G.soundOn) return null;
-  try {
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      audioCtx = new AC();
-    }
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    return audioCtx;
-  } catch (e) {
-    return null;
+  if (reduceMotion()) return;
+  const layer = $('confetti-layer');
+  const count = big ? 110 : 36;
+  for (let i = 0; i < count; i++) {
+    const p = document.createElement('span');
+    p.className = 'confetti-piece';
+    p.style.left = rnd(0, 100) + 'vw';
+    p.style.setProperty('--c', pick(CONFETTI_COLORS));
+    p.style.setProperty('--x', rnd(-120, 120) + 'px');
+    p.style.setProperty('--r', rnd(300, 900) + 'deg');
+    p.style.setProperty('--d', (1.3 + Math.random() * 1.2).toFixed(2) + 's');
+    p.style.animationDelay = (Math.random() * 0.25).toFixed(2) + 's';
+    layer.appendChild(p);
+    setTimeout(() => p.remove(), 3000);
   }
 }
 
-function tone(freq, delay, dur, type, vol) {
-  const c = getCtx();
-  if (!c) return;
-  const t = c.currentTime + delay;
-  const osc = c.createOscillator();
-  const g = c.createGain();
-  osc.type = type || 'sine';
-  osc.frequency.setValueAtTime(freq, t);
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(vol || 0.15, t + 0.02);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  osc.connect(g);
-  g.connect(c.destination);
-  osc.start(t);
-  osc.stop(t + dur + 0.05);
+function flyStar(fromEl, n, icon) {
+  if (reduceMotion()) return;
+  const layer = $('confetti-layer');
+  const target = $('stars-badge').getBoundingClientRect();
+  let sx = window.innerWidth / 2, sy = window.innerHeight / 2;
+  if (fromEl) {
+    const r = fromEl.getBoundingClientRect();
+    sx = r.left + r.width / 2;
+    sy = r.top + r.height / 2;
+  }
+  const tx = target.left + target.width / 2;
+  const ty = target.top + target.height / 2;
+  const count = clamp(n || 1, 1, 3);
+  for (let i = 0; i < count; i++) {
+    const s = document.createElement('span');
+    s.className = 'star-fly';
+    s.textContent = icon || '⭐';
+    s.style.left = (sx - 20 + i * 24) + 'px';
+    s.style.top = (sy - 20) + 'px';
+    s.style.setProperty('--tx', (tx - sx) + 'px');
+    s.style.setProperty('--ty', (ty - sy) + 'px');
+    s.style.animationDelay = (i * 0.12) + 's';
+    layer.appendChild(s);
+    setTimeout(() => s.remove(), 1200 + i * 120);
+  }
 }
 
-const SFX = {
-  click()   { tone(520, 0, 0.08, 'triangle', 0.12); },
-  correct() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * 0.09, 0.28, 'sine', 0.2)); },
-  soft()    { tone(392, 0, 0.18, 'sine', 0.13); tone(330, 0.16, 0.3, 'sine', 0.11); },
-  coin()    { tone(988, 0, 0.09, 'square', 0.06); tone(1319, 0.09, 0.24, 'square', 0.06); },
-  win()     { [523.25, 659.25, 783.99, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => tone(f, i * 0.12, 0.32, 'triangle', 0.2)); },
-  buy()     { [659.25, 880, 1174.7].forEach((f, i) => tone(f, i * 0.08, 0.25, 'sine', 0.18)); }
-};
 
 /* ==========================================================
-   ЕКРАНИ ТА ІНТЕРФЕЙС
+   ІНТЕРФЕЙС: екрани, вікна, верхня панель, персонаж на екрані
    ========================================================== */
 function say(text) {
   const b = $('mascot-bubble');
-  if (b) b.textContent = text;
+  if (b) b.textContent = cn(text);
 }
 
 function showScreen(name) {
+  if (name === 'map') renderNav();
   ['map', 'subs', 'game'].forEach((n) => $('screen-' + n).classList.toggle('active', n === name));
   window.scrollTo(0, 0);
 }
@@ -2257,10 +3134,22 @@ function closeModal(id) { $(id).hidden = true; }
 
 const starsText = (n) => '★'.repeat(n) + '☆'.repeat(3 - n);
 
+/* Верхня панель: гаманець того класу/хобі, де зараз дитина */
 function updateStarsUI(bump) {
-  $('stars-count').textContent = G.stars;
-  const shop = $('shop-stars');
-  if (shop) shop.textContent = G.stars;
+  const wid = contextWalletId();
+  let icon, val, label;
+  if (wid === ROOT_ID) {
+    icon = '🌟';
+    val = Object.keys(G.wallet).reduce((s, k) => s + walletBalance(k), 0);
+    label = 'Усі мої нагороди';
+  } else {
+    icon = currencyOf(wid).icon;
+    val = walletBalance(wid);
+    label = `${NODES[wid].title}: ${currencyOf(wid).name}`;
+  }
+  $('stars-icon').textContent = icon;
+  $('stars-count').textContent = val;
+  $('stars-badge').title = label;
   if (bump) {
     const badge = $('stars-badge');
     badge.classList.remove('bump');
@@ -2269,44 +3158,224 @@ function updateStarsUI(bump) {
   }
 }
 
-function updateLocationStars() {
-  for (let n = 1; n <= 4; n++) {
-    const done = Object.keys(G.prog[n]).filter((k) => G.prog[n][k] > 0).length;
-    $(`loc-stars-${n}`).textContent = `⭐ ${levelStars(n)} / ${SUBS * 3}  ·  рівень ${Math.min(done + 1, SUBS)} з ${SUBS}`;
-  }
+/* ---------- Персонаж на екрані ---------- */
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function parseSvg(markup) {
+  const tmp = new DOMParser().parseFromString(`<svg xmlns="${SVG_NS}">${markup}</svg>`, 'image/svg+xml');
+  return [...tmp.documentElement.childNodes].map((n) => document.importNode(n, true));
 }
 
-function addStars(n, fromEl) {
-  G.stars += n;
+/* Складає малюнок: тіло персонажа + прикраса стадії + усі аксесуари (показуються класом .on) */
+function buildCharacterArt() {
+  const root = document.getElementById('char-art');
+  if (!root || !CHAR.def) return;
+  root.innerHTML = '';
+  const sc = (CHAR.stage && CHAR.stage.scale) || 1;
+  root.setAttribute('transform', `translate(100 222) scale(${sc}) translate(-100 -222)`);
+  const body = document.createElementNS(SVG_NS, 'g');
+  parseSvg(CHAR.def.svg).forEach((n) => body.appendChild(n));
+  root.appendChild(body);
+  if (CHAR.stage && CHAR.stage.extra) {
+    const ex = document.createElementNS(SVG_NS, 'g');
+    ex.setAttribute('class', 'char-extra');
+    parseSvg(CHAR.stage.extra).forEach((n) => ex.appendChild(n));
+    root.appendChild(ex);
+  }
+  ITEMS.forEach((it) => {
+    if (!it.svg) return;
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('class', 'acc acc-' + it.id);
+    const tr = (CHAR.def.slotTransforms || {})[it.slot];
+    if (tr) g.setAttribute('transform', tr);
+    parseSvg(it.svg).forEach((n) => g.appendChild(n));
+    root.appendChild(g);
+  });
+}
+
+function applyWorn() {
+  ALL_ITEMS.forEach((k) => {
+    const on = G.worn.includes(k);
+    document.querySelectorAll('.acc-' + k).forEach((g) => g.classList.toggle('on', on));
+  });
+}
+
+/* Тексти з ім'ям помічника: <… data-tpl="Підказка від {gen}"> */
+function applyTemplates() {
+  document.querySelectorAll('[data-tpl]').forEach((e) => { e.textContent = cn(e.dataset.tpl); });
+  document.querySelectorAll('[data-tpl-label]').forEach((e) => { e.setAttribute('aria-label', cn(e.dataset.tplLabel)); });
+}
+
+function refreshCharacter(announce) {
+  const def = CHARACTER_BY_ID[G.character] || CHARACTERS[0];
+  G.character = def.id;
+  const prev = CHAR.def && CHAR.def.id === def.id && CHAR.stage ? CHAR.stage.id : null;
+  CHAR.id = def.id;
+  CHAR.def = def;
+  CHAR.stage = stageFor(def, totalStars());
+  rebuildVoice();
+  buildCharacterArt();
+  applyWorn();
+  applyTemplates();
+  if (announce && prev && prev !== CHAR.stage.id) say(lineOf(VOICE.grow));
+}
+
+function switchCharacter(id) {
+  if (!CHARACTER_BY_ID[id] || id === G.character) return;
+  G.character = id;
+  saveState();
+  refreshCharacter(false);
+  Hooks.emit('character:changed', { id });
+  say(lineOf(VOICE.hello));
+  renderShop();
+}
+
+/* ==========================================================
+   НАВІГАЦІЯ ПО ДЕРЕВУ: хлібні крихти, картки груп і розділів.
+   Правило простоти: якщо на рівні лише один варіант — його пропускаємо,
+   тож дитина не клікає по порожніх проміжних екранах.
+   ========================================================== */
+
+/* Вузол, який справді показуємо (проходимо наскрізь ланцюжки з одним варіантом) */
+function resolveView(id) {
+  let n = NODES[id] && NODES[id].kind === 'group' ? NODES[id] : NODES[ROOT_ID];
+  for (let guard = 0; guard < 40; guard++) {
+    const ch = childrenOf(n.id);
+    if (ch.length === 1 && ch[0].kind === 'group') n = ch[0]; else break;
+  }
+  return n.id;
+}
+
+/* Найближчий вищий рівень, де є з чого обирати (для кнопки «Назад») */
+function choiceAncestor(id) {
+  const chain = ancestorsOf(id).slice(0, -1).reverse();
+  return chain.find((a) => childrenOf(a.id).length >= 2) || null;
+}
+
+/* «Школа › 1 клас › Математика» */
+function pathText(id, includeSelf) {
+  const chain = ancestorsOf(id).filter((n) => n.id !== ROOT_ID);
+  if (!includeSelf) chain.pop();
+  return chain.map((n) => `${n.icon} ${n.title}`).join('  ›  ');
+}
+
+function renderCrumbs(node) {
+  const box = $('crumbs');
+  box.innerHTML = '';
+  const chain = ancestorsOf(node.id);
+  chain.forEach((n, i) => {
+    if (n.id === ROOT_ID && childrenOf(ROOT_ID).length < 2) return;     // «Початок» не потрібен, якщо вибору нема
+    const last = i === chain.length - 1;
+    const clickable = !last && childrenOf(n.id).length >= 2;
+    const el = document.createElement(clickable ? 'button' : 'span');
+    el.className = 'crumb' + (last ? ' here' : '') + (clickable ? ' link' : '');
+    el.textContent = n.id === ROOT_ID ? '🏠' : `${n.icon} ${n.title}`;
+    if (clickable) { el.type = 'button'; el.addEventListener('click', () => goNav(n.id)); }
+    if (box.childElementCount) {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep'; sep.textContent = '›'; sep.setAttribute('aria-hidden', 'true');
+      box.appendChild(sep);
+    }
+    box.appendChild(el);
+  });
+  box.hidden = box.childElementCount === 0;
+}
+
+function goNav(id) {
+  SFX.click();
+  G.nav = id;
+  saveState();
+  renderNav();
+  window.scrollTo(0, 0);
+}
+
+function renderNav() {
+  G.nav = resolveView(G.nav);
+  const node = NODES[G.nav];
+  renderCrumbs(node);
+
+  const back = choiceAncestor(node.id);
+  const bb = $('nav-back');
+  bb.hidden = !back;
+  if (back) { bb.dataset.to = back.id; bb.textContent = `⬅️ ${back.id === ROOT_ID ? 'На початок' : back.title}`; }
+
+  $('nav-title').textContent = node.id === ROOT_ID ? 'Куди підемо?' : `${node.icon} ${node.title}`;
+  const kids = childrenOf(node.id);
+  $('nav-sub').textContent = kids.every((k) => k.kind === 'course') ? 'Обери розділ' : 'Обери, що вивчати';
+
+  const map = $('map');
+  map.innerHTML = '';
+  kids.forEach((c) => {
+    const st = nodeStats(c.id);
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `location c-${COURSE_COLORS.includes(c.color) ? c.color : 'brand'}` + (c.kind === 'group' ? ' group' : '');
+    card.dataset.node = c.id;
+    card.innerHTML = '<span class="loc-badge"></span><span class="loc-body"><span class="loc-name"></span>' +
+      '<span class="loc-desc"></span><span class="loc-bar"><i></i></span><span class="loc-stars"></span></span>' +
+      `<span class="loc-go">${c.kind === 'group' ? 'Відкрити ▶' : 'Грати ▶'}</span>`;
+    card.querySelector('.loc-badge').textContent = c.icon;
+    card.querySelector('.loc-name').textContent = c.title;
+    card.querySelector('.loc-desc').textContent = c.desc || '';
+    card.querySelector('.loc-bar i').style.width = (st.max ? Math.round(100 * st.stars / st.max) : 0) + '%';
+    card.querySelector('.loc-stars').textContent = c.kind === 'course'
+      ? `⭐ ${st.stars} / ${st.max}  ·  рівень ${Math.min(st.done + 1, st.total)} з ${st.total}`
+      : `⭐ ${st.stars} / ${st.max}  ·  розділів: ${st.courses}`;
+    map.appendChild(card);
+  });
+  updateStarsUI(false);
+}
+
+function initNav() {
+  $('map').addEventListener('click', (e) => {
+    const card = e.target.closest('.location');
+    if (!card) return;
+    const n = NODES[card.dataset.node];
+    SFX.click();
+    if (n.kind === 'group') { G.nav = n.id; saveState(); renderNav(); window.scrollTo(0, 0); say(lineOf(VOICE.mapBack)); }
+    else openSubs(n.id);
+  });
+  $('nav-back').addEventListener('click', () => goNav($('nav-back').dataset.to));
+}
+
+/* ==========================================================
+   ХІД ГРИ: підрівні, завдання, перевірка відповідей, завершення
+   ========================================================== */
+
+/* ---------- Екран підрівнів ---------- */
+function addReward(n, fromEl) {
+  const wid = creditReward(n, G.level);
   updateStarsUI(true);
-  flyStar(fromEl, n);
+  flyStar(fromEl, n, currencyOf(wid).icon);
   saveState();
 }
 
-/* ---------- Екран підрівнів ---------- */
 function openSubs(lv) {
   G.level = lv;
+  G.nav = NODES[lv].parent;
+  saveState();
   renderSubs();
   showScreen('subs');
-  say(pick(VOICE.intro[lv]));
+  say(lineOf(courseLines(lv, 'intro', VOICE.intro)));
 }
 
 function lockedMessage(lv, k) {
-  if ((G.prog[lv][k - 1] || 0) < 1) return `Спершу пройди рівень ${k - 1}!`;
-  const need = SUB_NEED(k) - levelStars(lv);
+  if ((progOf(lv)[k - 1] || 0) < 1) return `Спершу пройди рівень ${k - 1}!`;
+  const need = subNeed(lv, k) - levelStars(lv);
   return `Збери ще ${need} ⭐ — і рівень ${k} відкриється!`;
 }
 
 function renderSubs() {
   const lv = G.level;
-  $('subs-title').textContent = LEVEL_INFO[lv].title;
-  $('subs-stars').textContent = `⭐ ${levelStars(lv)} / ${SUBS * 3}`;
+  $('subs-title').textContent = courseTitle(lv);
+  $('subs-crumbs').textContent = pathText(lv, true);
+  updateStarsUI(false);
+  $('subs-stars').textContent = `⭐ ${levelStars(lv)} / ${subsOf(lv) * 3}`;
   const grid = $('sub-grid');
   grid.innerHTML = '';
   let firstLocked = 0;
-  for (let k = 1; k <= SUBS; k++) {
+  for (let k = 1; k <= subsOf(lv); k++) {
     const open = isUnlocked(lv, k);
-    const r = G.prog[lv][k] || 0;
+    const r = progOf(lv)[k] || 0;
     if (!open && !firstLocked) firstLocked = k;
     const b = document.createElement('button');
     b.type = 'button';
@@ -2331,22 +3400,30 @@ function renderSubs() {
 
 /* ---------- Підрівень ---------- */
 function startSub(lv, k) {
+  /* якщо завдання розділу в окремому файлі (lazy) — спершу підвантажуємо */
+  if (typeof NODES[lv].task !== 'function') {
+    say('Зараз усе підготую…');
+    loadCourse(lv).then(() => startSub(lv, k)).catch(() => say('Не вдалося завантажити розділ. Перевір інтернет і спробуй ще раз.'));
+    return;
+  }
   G.level = lv;
   G.sub = k;
   G.index = 0;
   G.firstTry = 0;
-  G.earned = 0;
-  $('game-title').textContent = `${LEVEL_INFO[lv].title} · ${k}`;
+  G.earnedNow = 0;
+  if (touchStreak()) { saveState(); }
+  Hooks.emit('course:started', { course: lv, sub: k });
+  $('game-title').textContent = `${courseTitle(lv)} · ${k}`;
   buildProgress();
   showScreen('game');
-  say(pick(VOICE.intro[lv]));
+  say(lineOf(courseLines(lv, 'intro', VOICE.intro)));
   renderTask();
 }
 
 function buildProgress() {
   const box = $('progress');
   box.innerHTML = '';
-  for (let i = 0; i < TASKS_PER_SUB; i++) {
+  for (let i = 0; i < tasksOf(G.level); i++) {
     const d = document.createElement('span');
     d.className = 'dot';
     box.appendChild(d);
@@ -2420,9 +3497,9 @@ function handleWrong(btn) {
     const extra = [...$('answers').querySelectorAll('button')].filter(
       (b) => !b.disabled && String(b.dataset.value) !== String(t.correct));
     if (extra.length > 1) { extra[0].disabled = true; extra[0].classList.add('hint'); }
-    say(pick(VOICE.wrong3));
+    say(lineOf(VOICE.wrong3));
   } else {
-    say(pick(G.tries === 1 ? VOICE.wrong1 : VOICE.wrong2));
+    say(lineOf(G.tries === 1 ? VOICE.wrong1 : VOICE.wrong2));
   }
   armNudge();
 }
@@ -2438,7 +3515,7 @@ function askHint() {
     $('task-visual').innerHTML = t.hintVisual;
   }
   $('hint-text').textContent = t.hintText || '';
-  say(pick(VOICE.hintAsk));
+  say(lineOf(VOICE.hintAsk));
   armNudge();
 }
 
@@ -2448,7 +3525,7 @@ function armNudge() {
   clearTimeout(nudgeTimer);
   nudgeTimer = setTimeout(() => {
     if ($('screen-game').classList.contains('active') && !G.busy) {
-      say(pick(VOICE.nudge));
+      say(lineOf(VOICE.nudge));
       const m = $('mascot-btn');
       m.classList.remove('cheer'); void m.offsetWidth; m.classList.add('cheer');
     }
@@ -2464,56 +3541,73 @@ function handleCorrect(btn) {
   if (G.tries === 0) G.firstTry++;
   SFX.correct();
   setTimeout(() => SFX.coin(), 380);
-  say(pick(VOICE.praise));
+  say(lineOf(VOICE.praise));
   celebrate(btn, false);
-  addStars(1, btn);
-  G.earned += 1;
+  addReward(1, btn);
+  G.earnedNow += 1;
   G.index++;
   updateProgress();
 
   setTimeout(() => {
-    if (G.index >= TASKS_PER_SUB) finishSub();
+    if (G.index >= tasksOf(G.level)) finishSub();
     else renderTask();
   }, 1500);
 }
 
-const levelRating = (firstTry) => (firstTry >= 8 ? 3 : firstTry >= 5 ? 2 : 1);
+/* 3★ — не менше 80% завдань з першої спроби, 2★ — не менше 50% (для 10 завдань: 8 і 5) */
+const levelRating = (firstTry, total) => {
+  const r = firstTry / (total || 10);
+  return r >= 0.8 ? 3 : r >= 0.5 ? 2 : 1;
+};
 
 function finishSub() {
   const lv = G.level, k = G.sub;
-  const rating = levelRating(G.firstTry);
-  const wasOpen = k < SUBS ? isUnlocked(lv, k + 1) : false;
+  const rating = levelRating(G.firstTry, tasksOf(lv));
+  const wasOpen = k < subsOf(lv) ? isUnlocked(lv, k + 1) : false;
 
-  G.earned += rating;
-  addStars(rating, null);
-  if (rating > (G.prog[lv][k] || 0)) G.prog[lv][k] = rating;
-  const nowOpen = k < SUBS ? isUnlocked(lv, k + 1) : false;
+  G.earnedNow += rating;
+  addReward(rating, null);
+  if (rating > (progOf(lv)[k] || 0)) G.prog[lv][k] = rating;
+  const nowOpen = k < subsOf(lv) ? isUnlocked(lv, k + 1) : false;
   G.nextOpen = nowOpen;
   G.bonusDone = false;
   G.sinceExport++;
   saveState();
-  updateLocationStars();
+  renderNav();
+  const wid = walletNodeOf(lv);
+  $('win-cur').textContent = currencyOf(wid).icon;
+  const prevStage = CHAR.stage ? CHAR.stage.id : '';
+  const fresh = checkAchievements();
+  refreshCharacter(false);
+  const grew = CHAR.stage && prevStage && CHAR.stage.id !== prevStage;
+  saveState();
+  Hooks.emit('sublevel:done', { course: lv, sub: k, rating, wallet: wid });
+  if (grew) Hooks.emit('stage:changed', { stage: CHAR.stage.id });
 
   $('win-rating').textContent = starsText(rating);
-  $('win-stars').textContent = G.earned;
+  $('win-stars').textContent = G.earnedNow;
   let note;
-  if (k === SUBS) note = 'Ти пройшов усі рівні цієї країни! 🎉';
+  if (k === subsOf(lv)) note = 'Ти пройшов усі рівні цього розділу! 🎉';
   else if (!wasOpen && nowOpen) note = `🔓 Відкрито рівень ${k + 1}!`;
   else if (nowOpen) note = `Рівень ${k + 1} чекає на тебе!`;
-  else note = `Збери ще ${SUB_NEED(k + 1) - levelStars(lv)} ⭐ — і рівень ${k + 1} відкриється. Зіграй ще раз!`;
+  else note = `Збери ще ${subNeed(lv, k + 1) - levelStars(lv)} ⭐ — і рівень ${k + 1} відкриється. Зіграй ще раз!`;
+  if (grew) note += ` 🌱 ${cn('{nom}')} підріс: тепер «${CHAR.stage.title}»!`;
+  if (fresh.length) note += ' 🏅 Новий значок: ' + fresh.map((a) => a.icon + ' ' + a.title).join(', ') + '!';
+  if (G.streak.days >= 2) note += ` 🔥 Днів поспіль: ${G.streak.days}.`;
   $('win-note').textContent = note;
   $('win-save').hidden = G.sinceExport < 5;
   refreshWinButtons();
 
   SFX.win();
-  say(pick(VOICE.winLine));
+  say(grew ? lineOf(VOICE.grow) : lineOf(VOICE.winLine));
+  externalMessage({ event: 'sublevel:done', course: lv, sub: k, rating }).then((m) => { if (m) say(m); });
   celebrate(null, true);
   openModal('modal-win');
 }
 
 function refreshWinButtons() {
   $('btn-win-bonus').hidden = G.bonusDone;
-  $('btn-win-next').hidden = !(G.bonusDone && G.nextOpen && G.sub < SUBS);
+  $('btn-win-next').hidden = !(G.bonusDone && G.nextOpen && G.sub < subsOf(G.level));
   $('btn-win-again').hidden = !G.bonusDone;
   $('btn-win-map').hidden = !G.bonusDone;
 }
@@ -2521,192 +3615,105 @@ function refreshWinButtons() {
 function startBonus() {
   closeModal('modal-win');
   Bonus.run(G.level, G.sub, (reward) => {
-    if (reward > 0) { G.earned += reward; addStars(reward, null); $('win-stars').textContent = G.earned; }
+    if (reward > 0) { G.earnedNow += reward; addReward(reward, null); $('win-stars').textContent = G.earnedNow; }
     G.bonusDone = true;
     refreshWinButtons();
     openModal('modal-win');
-    say(pick(VOICE.bonusBack));
+    say(lineOf(VOICE.bonusBack));
   });
-}
-
-/* ==========================================================
-   ЗБЕРЕЖЕННЯ ПРОГРЕСУ (localStorage)
-   ========================================================== */
-
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (!raw) return;
-    applyState(JSON.parse(raw));
-  } catch (e) {
-    /* localStorage недоступний або дані пошкоджені — граємо з нуля */
-  }
-}
-
-/* Заповнює G із збережених даних (з перевіркою кожного поля) */
-function applyState(s) {
-  try {
-    if (!s || typeof s !== 'object') throw new Error('bad');
-    if (Number.isFinite(s.sinceExport) && s.sinceExport >= 0) G.sinceExport = Math.floor(s.sinceExport);
-
-    if (Number.isFinite(s.stars) && s.stars >= 0) G.stars = Math.floor(s.stars);
-
-    if (s.prog && typeof s.prog === 'object') {
-      for (let n = 1; n <= 4; n++) {
-        const src = s.prog[n] || {};
-        Object.keys(src).forEach((k) => {
-          const kk = Number(k), r = clamp(Math.floor(Number(src[k]) || 0), 0, 3);
-          if (kk >= 1 && kk <= SUBS && r > 0) G.prog[n][kk] = r;
-        });
-      }
-    } else if (s.best && typeof s.best === 'object') {
-      /* Старий формат: один рейтинг на країну → це підрівень 1 */
-      for (let n = 1; n <= 4; n++) {
-        const r = clamp(Math.floor(Number(s.best[n]) || 0), 0, 3);
-        if (r > 0) G.prog[n][1] = r;
-      }
-    }
-
-    if (s.seen && typeof s.seen === 'object') {
-      for (let n = 1; n <= 4; n++) {
-        if (Array.isArray(s.seen[n])) G.seen[n] = s.seen[n].filter((x) => typeof x === 'string').slice(-SEEN_CAP);
-      }
-    }
-    if (Array.isArray(s.jokesSeen)) G.jokesSeen = s.jokesSeen.filter((i) => Number.isInteger(i) && i >= 0 && i < JOKES.length);
-    if (Array.isArray(s.owned)) G.owned = s.owned.filter((k) => ALL_ITEMS.includes(k));
-    if (Array.isArray(s.worn)) {
-      const used = {};
-      G.worn = s.worn.filter((k) => {
-        if (!G.owned.includes(k)) return false;
-        const sl = ITEM_BY_ID[k].slot;
-        if (used[sl]) return false;
-        used[sl] = true;
-        return true;
-      });
-    }
-    if (typeof s.soundOn === 'boolean') G.soundOn = s.soundOn;
-  } catch (e) {
-    /* localStorage недоступний або дані пошкоджені — граємо з нуля */
-  }
-}
-
-function saveState() {
-  try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({
-      v: 2,
-      stars: G.stars,
-      prog: G.prog,
-      seen: G.seen,
-      jokesSeen: G.jokesSeen,
-      owned: G.owned,
-      worn: G.worn,
-      soundOn: G.soundOn,
-      sinceExport: G.sinceExport
-    }));
-  } catch (e) {
-    /* приватний режим тощо — просто не зберігаємо */
-  }
-}
-
-/* ==========================================================
-   КОНФЕТТІ ТА ЗІРОЧКИ
-   ========================================================== */
-const CONFETTI_COLORS = ['#ff7043', '#ffca28', '#66bb6a', '#42a5f5', '#ab47bc', '#ec407a'];
-const reduceMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-function celebrate(fromEl, big) {
-  const m = $('mascot-btn');
-  m.classList.remove('cheer');
-  void m.offsetWidth;
-  m.classList.add('cheer');
-  setTimeout(() => m.classList.remove('cheer'), 800);
-
-  if (reduceMotion()) return;
-  const layer = $('confetti-layer');
-  const count = big ? 110 : 36;
-  for (let i = 0; i < count; i++) {
-    const p = document.createElement('span');
-    p.className = 'confetti-piece';
-    p.style.left = rnd(0, 100) + 'vw';
-    p.style.setProperty('--c', pick(CONFETTI_COLORS));
-    p.style.setProperty('--x', rnd(-120, 120) + 'px');
-    p.style.setProperty('--r', rnd(300, 900) + 'deg');
-    p.style.setProperty('--d', (1.3 + Math.random() * 1.2).toFixed(2) + 's');
-    p.style.animationDelay = (Math.random() * 0.25).toFixed(2) + 's';
-    layer.appendChild(p);
-    setTimeout(() => p.remove(), 3000);
-  }
-}
-
-function flyStar(fromEl, n) {
-  if (reduceMotion()) return;
-  const layer = $('confetti-layer');
-  const target = $('stars-badge').getBoundingClientRect();
-  let sx = window.innerWidth / 2, sy = window.innerHeight / 2;
-  if (fromEl) {
-    const r = fromEl.getBoundingClientRect();
-    sx = r.left + r.width / 2;
-    sy = r.top + r.height / 2;
-  }
-  const tx = target.left + target.width / 2;
-  const ty = target.top + target.height / 2;
-  const count = clamp(n || 1, 1, 3);
-  for (let i = 0; i < count; i++) {
-    const s = document.createElement('span');
-    s.className = 'star-fly';
-    s.textContent = '⭐';
-    s.style.left = (sx - 20 + i * 24) + 'px';
-    s.style.top = (sy - 20) + 'px';
-    s.style.setProperty('--tx', (tx - sx) + 'px');
-    s.style.setProperty('--ty', (ty - sy) + 'px');
-    s.style.animationDelay = (i * 0.12) + 's';
-    layer.appendChild(s);
-    setTimeout(() => s.remove(), 1200 + i * 120);
-  }
 }
 
 /* ==========================================================
    МАГАЗИН АКСЕСУАРІВ
+   • нагороди беруться з гаманця вибраного класу/хобі (вгорі — вкладки);
+   • аксесуари відкриваються за ⭐ у своїй гілці дерева (розділ, предмет, клас…);
+   • речі одягаються на поточного персонажа; кожен персонаж має власну шафу.
    ========================================================== */
-function slotOf(item) {
-  return ITEM_BY_ID[item].slot;
-}
 
-function applyWorn() {
-  ALL_ITEMS.forEach((k) => {
-    const on = G.worn.includes(k);
-    document.body.classList.toggle('has-' + k, on);
-    /* Клас ставимо прямо на SVG-групу: селектори з body не працюють усередині <use> */
-    document.querySelectorAll('.acc-' + k).forEach((g) => g.classList.toggle('on', on));
-  });
-}
+const slotOf = (item) => (ITEM_BY_ID[item] ? ITEM_BY_ID[item].slot : '?' + item);
 
-/* Один аксесуар на слот; слоти різних країн не перетинаються */
+/* Один аксесуар на слот; слоти різних розділів не перетинаються */
 function wear(item) {
   const slot = slotOf(item);
   G.worn = G.worn.filter((k) => slotOf(k) !== slot);
   G.worn.push(item);
 }
 
-const itemUnlocked = (it) => levelStars(it.level) >= it.need;
+const itemUnlocked = (it) => scopeStars(it.scope) >= it.need;
+const itemWallet = (it) => it.wallet || walletNodeOf(it.scope);
+
+let shopWalletId = null;
+
+/* Які гаманці мають що продати (і чи відповідає вікова група) */
+function shopWallets() {
+  const ws = [];
+  ITEMS.forEach((it) => {
+    if (!scopeCourses(it.scope).length) return;
+    const w = itemWallet(it);
+    if (w !== ROOT_ID && !ws.includes(w) && NODES[w]) ws.push(w);
+  });
+  return ws.sort((a, b) => NODES[a].seq - NODES[b].seq);
+}
+
+const shopItemVisible = (it, w) => {
+  const iw = itemWallet(it);
+  if (iw !== w && iw !== ROOT_ID) return false;
+  if (!scopeCourses(it.scope).length) return false;
+  return !it.bands || it.bands.includes(bandOf(w).id);
+};
 
 function buildShop() {
+  const ws = shopWallets();
+  if (!shopWalletId || !ws.includes(shopWalletId)) {
+    const ctx = contextWalletId();
+    shopWalletId = ws.includes(ctx) ? ctx : ws[0];
+  }
+  /* вкладки гаманців */
+  const bar = $('shop-grades');
+  bar.innerHTML = '';
+  ws.forEach((w) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'grade-chip' + (w === shopWalletId ? ' on' : '');
+    b.textContent = `${NODES[w].icon} ${NODES[w].title}`;
+    b.addEventListener('click', () => { SFX.click(); shopWalletId = w; buildShop(); renderShop(); });
+    bar.appendChild(b);
+  });
+  bar.hidden = ws.length < 2;
+  /* вибір персонажа */
+  const cb = $('shop-chars');
+  cb.innerHTML = '';
+  CHARACTERS.forEach((c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'grade-chip char-chip' + (c.id === G.character ? ' on' : '');
+    b.textContent = `${c.icon} ${c.name.nom}`;
+    b.addEventListener('click', () => { SFX.click(); switchCharacter(c.id); buildShop(); renderShop(); });
+    cb.appendChild(b);
+  });
+  cb.hidden = CHARACTERS.length < 2;
+
   const grid = $('shop-grid');
   grid.innerHTML = '';
-  [1, 2, 3, 4].forEach((lv) => {
+  const scopes = [];
+  ITEMS.forEach((it) => { if (shopItemVisible(it, shopWalletId) && !scopes.includes(it.scope)) scopes.push(it.scope); });
+  const order = (sc) => (NODES[sc] ? NODES[sc].seq : 1e9);
+  scopes.sort((x, y) => order(x) - order(y));
+  scopes.forEach((sc) => {
     const head = document.createElement('h3');
     head.className = 'shop-sec';
-    head.id = 'shop-sec-' + lv;
+    head.dataset.scope = sc;
     grid.appendChild(head);
-    ITEMS.filter((it) => it.level === lv)
+    ITEMS.filter((it) => it.scope === sc && shopItemVisible(it, shopWalletId))
       .sort((x, y) => x.need - y.need || x.price - y.price)
       .forEach((it) => {
         const card = document.createElement('article');
         card.className = 'shop-item';
         card.dataset.item = it.id;
-        card.dataset.price = it.price;
-        card.innerHTML = `<div class="shop-icon">${it.icon}</div><div class="shop-name">${it.name}</div>` +
-          `<div class="shop-need"></div><button class="buy-btn" type="button"></button>`;
+        card.innerHTML = '<div class="shop-icon"></div><div class="shop-name"></div>' +
+          '<div class="shop-need"></div><button class="buy-btn" type="button"></button>';
+        card.querySelector('.shop-icon').textContent = it.icon;
+        card.querySelector('.shop-name').textContent = it.name;
         card.querySelector('.buy-btn').addEventListener('click', () => onShopClick(card));
         grid.appendChild(card);
       });
@@ -2714,9 +3721,12 @@ function buildShop() {
 }
 
 function renderShop() {
-  $('shop-stars').textContent = G.stars;
-  [1, 2, 3, 4].forEach((lv) => {
-    $('shop-sec-' + lv).textContent = `${SHOP_LEVELS[lv].title} · ⭐ ${levelStars(lv)} / ${SUBS * 3}`;
+  if (!$('shop-grid')) return;
+  const cur = currencyOf(shopWalletId || ROOT_ID);
+  $('shop-cur').textContent = cur.icon;
+  $('shop-stars').textContent = walletBalance(shopWalletId);
+  document.querySelectorAll('.shop-sec').forEach((h) => {
+    h.textContent = `${scopeTitle(h.dataset.scope)} · ⭐ ${scopeStars(h.dataset.scope)} / ${scopeMax(h.dataset.scope)}`;
   });
   document.querySelectorAll('.shop-item').forEach((card) => {
     const it = ITEM_BY_ID[card.dataset.item];
@@ -2730,15 +3740,15 @@ function renderShop() {
     card.classList.toggle('sealed', !owned && !open);
     btn.classList.remove('locked', 'wear', 'sealed');
     card.querySelector('.shop-need').textContent =
-      !owned && !open ? `Відкриється: ⭐ ${it.need} у цій країні` : '';
+      !owned && !open ? `Відкриється: ⭐ ${it.need} у цьому розділі` : '';
 
     if (!owned) {
       if (!open) {
-        btn.textContent = '🔒 ' + it.price + ' ⭐';
+        btn.textContent = `🔒 ${it.price} ${cur.icon}`;
         btn.classList.add('sealed');
       } else {
-        btn.textContent = '⭐ ' + it.price;
-        if (G.stars < it.price) btn.classList.add('locked');
+        btn.textContent = `${cur.icon} ${it.price}`;
+        if (walletBalance(shopWalletId) < it.price) btn.classList.add('locked');
       }
     } else if (worn) {
       btn.textContent = 'Зняти';
@@ -2753,36 +3763,37 @@ function onShopClick(card) {
   const it = ITEM_BY_ID[card.dataset.item];
   const item = it.id;
   const btn = card.querySelector('.buy-btn');
+  const wid = itemWallet(it) === ROOT_ID ? shopWalletId : itemWallet(it);
+  const cur = currencyOf(wid);
+  const shake = () => { btn.classList.remove('hint'); void btn.offsetWidth; btn.classList.add('hint'); };
 
   if (!G.owned.includes(item)) {
     if (!itemUnlocked(it)) {
-      say(VOICE.shopLocked(it.need - levelStars(it.level), SHOP_LEVELS[it.level].place));
-      SFX.soft();
-      btn.classList.remove('hint'); void btn.offsetWidth; btn.classList.add('hint');
+      say(VOICE.shopLocked(it.need - scopeStars(it.scope), NODES[it.scope] ? NODES[it.scope].title : 'розділі'));
+      SFX.soft(); shake();
       return;
     }
-    if (G.stars < it.price) {
-      say(VOICE.shopPoor(it.price - G.stars));
-      SFX.soft();
-      btn.classList.remove('hint');
-      void btn.offsetWidth;
-      btn.classList.add('hint');
+    if (walletBalance(wid) < it.price) {
+      say(VOICE.shopPoor(it.price - walletBalance(wid), cur.icon));
+      SFX.soft(); shake();
       return;
     }
-    G.stars -= it.price;
+    spendReward(wid, it.price);
     G.owned.push(item);
     wear(item);
     SFX.buy();
-    say(it.line);
+    say(it.line || lineOf(VOICE.rewear));
     celebrate(btn, true);
+    Hooks.emit('item:bought', { id: item, wallet: wid });
+    checkAchievements();
   } else if (G.worn.includes(item)) {
     G.worn = G.worn.filter((k) => k !== item);
     SFX.click();
-    say(pick(VOICE.unwear));
+    say(lineOf(VOICE.unwear));
   } else {
     wear(item);
     SFX.click();
-    say(it.line);
+    say(it.line || lineOf(VOICE.rewear));
   }
 
   applyWorn();
@@ -2796,9 +3807,127 @@ function initShop() {
   applyWorn();
   $('btn-shop').addEventListener('click', () => {
     SFX.click();
+    shopWalletId = null;
+    buildShop();
     renderShop();
     openModal('modal-shop');
-    say(pick(VOICE.shopIn));
+    say(lineOf(VOICE.shopIn));
+  });
+}
+
+/* ==========================================================
+   ЕКРАН «УСПІХИ»: помічник, значки, загальний статус по всьому дереву.
+   Кожен вузол (клас, предмет, тема…) показує власні ⭐, а гаманці
+   (клас/хобі) — ще й баланс, зароблене, витрачене та звання.
+   ========================================================== */
+
+function rankOf(walletId, stars, max) {
+  const band = bandOf(walletId);
+  const pct = max ? (100 * stars) / max : 0;
+  let r = band.ranks[0];
+  band.ranks.forEach((x) => { if (pct >= x.pct) r = x; });
+  return r;
+}
+
+function elx(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function statusNode(n, openIds) {
+  const st = nodeStats(n.id);
+  const kids = childrenOf(n.id);
+  const box = elx(kids.length ? 'details' : 'div', 'st-node');
+  if (kids.length && openIds.includes(n.id)) box.open = true;
+  const head = elx(kids.length ? 'summary' : 'div', 'st-head');
+  head.appendChild(elx('span', 'st-title', `${n.icon} ${n.title}`));
+  const bar = elx('span', 'st-bar'); const fill = elx('i'); fill.style.width = (st.max ? Math.round(100 * st.stars / st.max) : 0) + '%'; bar.appendChild(fill);
+  head.appendChild(bar);
+  head.appendChild(elx('span', 'st-num', `⭐ ${st.stars} / ${st.max}`));
+  box.appendChild(head);
+
+  if (n.wallet) {
+    const cur = currencyOf(n.id);
+    const earned = st.earned + (G.earnedExtra[n.id] || 0);
+    const r = rankOf(n.id, st.stars, st.max);
+    box.appendChild(elx('div', 'st-wallet',
+      `${cur.icon} на рахунку: ${walletBalance(n.id)}  ·  зароблено: ${earned}  ·  витрачено: ${G.spent[n.id] || 0}  ·  звання: «${r.title}»`));
+  }
+  if (!kids.length) {
+    box.appendChild(elx('div', 'st-sub', `Пройдено підрівнів: ${st.done} з ${st.total}`));
+  } else {
+    const inner = elx('div', 'st-kids');
+    kids.forEach((k) => inner.appendChild(statusNode(k, openIds)));
+    box.appendChild(inner);
+  }
+  return box;
+}
+
+function renderStatus() {
+  const body = $('status-body');
+  body.innerHTML = '';
+
+  /* помічник */
+  const stars = totalStars();
+  const next = nextStageFor(CHAR.def, stars);
+  const card = elx('div', 'st-companion');
+  const art = document.createElementNS(SVG_NS, 'svg');
+  art.setAttribute('viewBox', '0 -20 200 250');
+  art.setAttribute('class', 'char st-char');
+  art.innerHTML = '<use href="#char-art"/>';
+  card.appendChild(art);
+  const info = elx('div', 'st-info');
+  info.appendChild(elx('div', 'st-name', `${CHAR.def.icon} ${CHAR.def.name.nom} — ${CHAR.stage.title}`));
+  if (next) {
+    const prog = elx('span', 'st-bar big'); const f = elx('i');
+    f.style.width = Math.min(100, Math.round(100 * (stars - CHAR.stage.at) / (next.at - CHAR.stage.at))) + '%'; prog.appendChild(f);
+    info.appendChild(prog);
+    info.appendChild(elx('div', 'st-hint', `Ще ${next.at - stars} ⭐ — і ${cn('{nom}')} стане «${next.title}»`));
+  } else {
+    info.appendChild(elx('div', 'st-hint', 'Найвищий ступінь дорослішання! 🎓'));
+  }
+  info.appendChild(elx('div', 'st-streak', G.streak.days ? `🔥 Днів поспіль: ${G.streak.days}` : '🔥 Грай щодня — і серія зросте!'));
+  card.appendChild(info);
+  body.appendChild(card);
+
+  /* загальне */
+  const all = nodeStats('all');
+  body.appendChild(elx('h3', 'st-h', 'Усе разом'));
+  const totalBox = elx('div', 'st-total');
+  totalBox.appendChild(elx('span', 'st-title', `⭐ ${all.stars} / ${all.max}`));
+  const tb = elx('span', 'st-bar big'); const tf = elx('i'); tf.style.width = (all.max ? Math.round(100 * all.stars / all.max) : 0) + '%'; tb.appendChild(tf);
+  totalBox.appendChild(tb);
+  totalBox.appendChild(elx('span', 'st-num', `Підрівнів: ${all.done} / ${all.total}`));
+  body.appendChild(totalBox);
+
+  /* дерево */
+  body.appendChild(elx('h3', 'st-h', 'За напрямами'));
+  const openIds = ancestorsOf(G.level && NODES[G.level] ? G.level : G.nav).map((n) => n.id);
+  const tree = elx('div', 'st-tree');
+  childrenOf(ROOT_ID).forEach((n) => tree.appendChild(statusNode(n, openIds)));
+  body.appendChild(tree);
+
+  /* значки */
+  const got = ACHIEVEMENTS.filter((a) => G.badges[a.id]).length;
+  body.appendChild(elx('h3', 'st-h', `Значки: ${got} з ${ACHIEVEMENTS.length}`));
+  const grid = elx('div', 'st-badges');
+  ACHIEVEMENTS.forEach((a) => {
+    const b = elx('div', 'st-badge' + (G.badges[a.id] ? ' got' : ''));
+    b.appendChild(elx('div', 'st-badge-ico', G.badges[a.id] ? a.icon : '🔒'));
+    b.appendChild(elx('div', 'st-badge-name', a.title));
+    b.appendChild(elx('div', 'st-badge-desc', a.desc));
+    grid.appendChild(b);
+  });
+  body.appendChild(grid);
+}
+
+function initStatus() {
+  $('btn-status').addEventListener('click', () => {
+    SFX.click();
+    renderStatus();
+    openModal('modal-status');
   });
 }
 
@@ -2806,24 +3935,20 @@ function initShop() {
    ПОДІЇ ТА ЗАПУСК
    ========================================================== */
 function bindEvents() {
-  document.querySelectorAll('.location').forEach((card) => {
-    card.addEventListener('click', () => {
-      SFX.click();
-      openSubs(Number(card.dataset.level));
-    });
-  });
+  initNav();
 
   $('btn-subs-back').addEventListener('click', () => {
     SFX.click();
+    G.level = '';
     showScreen('map');
-    say(pick(VOICE.mapBack));
+    say(lineOf(VOICE.mapBack));
   });
 
   $('btn-back').addEventListener('click', () => {
     SFX.click();
     renderSubs();
     showScreen('subs');
-    say(pick(VOICE.subsBack));
+    say(lineOf(VOICE.subsBack));
   });
 
   $('btn-win-bonus').addEventListener('click', () => { SFX.click(); startBonus(); });
@@ -2839,7 +3964,7 @@ function bindEvents() {
     closeModal('modal-win');
     renderSubs();
     showScreen('subs');
-    say(pick(VOICE.subsBack));
+    say(lineOf(VOICE.subsBack));
   });
 
   $('btn-win-again').addEventListener('click', () => {
@@ -2854,7 +3979,7 @@ function bindEvents() {
 
   document.querySelectorAll('.modal').forEach((m) => {
     m.addEventListener('click', (e) => {
-      if (e.target === m && m.id === 'modal-shop') closeModal(m.id);
+      if (e.target === m && (m.id === 'modal-shop' || m.id === 'modal-status')) closeModal(m.id);
     });
     m.querySelectorAll('[data-close]').forEach((b) => {
       b.addEventListener('click', () => closeModal(m.id));
@@ -2873,80 +3998,24 @@ function bindEvents() {
   $('mascot-btn').addEventListener('click', () => {
     SFX.click();
     taps++;
-    if (taps % 7 === 0) say(pick(VOICE.owlTapMany));
-    else if ($('screen-game').classList.contains('active') && taps % 2 === 0) say(pick(VOICE.levelTips[G.level]));
-    else say(pick(VOICE.owlTap));
+    if (taps % 7 === 0) say(lineOf(VOICE.owlTapMany));
+    else if ($('screen-game').classList.contains('active') && taps % 2 === 0) say(lineOf(courseLines(G.level, 'tips', VOICE.levelTips)));
+    else say(lineOf(VOICE.owlTap));
     celebrate(null, false);
   });
   $('btn-hint').addEventListener('click', askHint);
 }
 
-/* ==========================================================
-   ЗБЕРЕЖЕННЯ ПРОГРЕСУ У ФАЙЛ
-   ========================================================== */
-function exportProgress() {
-  const data = JSON.stringify({
-    v: 2, app: 'math-owl', stars: G.stars, prog: G.prog, seen: G.seen, jokesSeen: G.jokesSeen,
-    owned: G.owned, worn: G.worn, soundOn: G.soundOn
-  });
-  const d = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const name = `sova-progress-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`;
-  const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
-  const a = document.createElement('a');
-  a.href = url; a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-  G.sinceExport = 0;
-  saveState();
-  $('win-save').hidden = true;
-  $('progress-msg').classList.remove('bad');
-  $('progress-msg').textContent = `✅ Збережено у файл «${name}». Покладіть його в надійне місце.`;
-  say('Збережено! Тепер усе надійно, як у скрині.');
-}
-
-function importProgress(file) {
-  const msg = $('progress-msg');
-  if (!file) return;
-  const r = new FileReader();
-  r.onload = () => {
-    try {
-      const s = JSON.parse(String(r.result));
-      if (!s || s.v !== 2 || !s.prog || !Array.isArray(s.owned)) throw new Error('format');
-      /* спершу скидаємо, потім заповнюємо перевіреними даними */
-      G.stars = 0; G.prog = { 1: {}, 2: {}, 3: {}, 4: {} }; G.seen = { 1: [], 2: [], 3: [], 4: [] };
-      G.jokesSeen = []; G.owned = []; G.worn = []; G.sinceExport = 0;
-      applyState(s);
-      saveState();
-      applyWorn(); updateStarsUI(false); updateLocationStars(); renderShop();
-      msg.classList.remove('bad');
-      msg.textContent = '✅ Прогрес завантажено!';
-      say('О, усе на місці! Навіть зірочки не розбіглися.');
-    } catch (e) {
-      msg.classList.add('bad'); msg.textContent = '⚠️ Це не схоже на файл прогресу з цієї гри.';
-    }
-  };
-  r.onerror = () => { msg.classList.add('bad'); msg.textContent = '⚠️ Не вдалося прочитати файл.'; };
-  r.readAsText(file);
-}
-
-function initProgressUI() {
-  const open = () => { SFX.click(); $('progress-msg').textContent = ''; $('progress-msg').classList.remove('bad'); openModal('modal-progress'); };
-  $('btn-progress').addEventListener('click', open);
-  $('btn-win-save').addEventListener('click', () => { open(); });
-  $('btn-export').addEventListener('click', () => { SFX.click(); exportProgress(); });
-  $('btn-import').addEventListener('click', () => { SFX.click(); $('file-import').click(); });
-  $('file-import').addEventListener('change', (e) => { importProgress(e.target.files[0]); e.target.value = ''; });
-}
-
 function init() {
+  finalizeRegistry();
   loadState();
-  say(pick(VOICE.hello));
+  refreshCharacter(false);
+  say(lineOf(VOICE.hello));
   bindEvents();
   initShop();
+  initStatus();
   initProgressUI();
-  updateStarsUI(false);
-  updateLocationStars();
+  renderNav();
   $('btn-sound').setAttribute('aria-pressed', String(G.soundOn));
   $('btn-sound').textContent = G.soundOn ? '🔊' : '🔇';
 }

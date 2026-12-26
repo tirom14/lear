@@ -140,7 +140,7 @@ button { font-family: inherit; cursor: pointer; }
 }
 .hero h1 { margin: 0 0 8px; font-size: 42px; line-height: 1.15; }
 .hero p { margin: 0; font-size: 24px; font-weight: 700; opacity: .95; }
-.hero .hero-owl { width: 150px; flex-shrink: 0; margin-bottom: -26px; animation: bob 3s ease-in-out infinite; }
+.hero .hero-char { width: 150px; flex-shrink: 0; margin-bottom: -26px; animation: bob 3s ease-in-out infinite; }
 
 .section-title {
   margin: 28px 4px 14px;
@@ -404,7 +404,7 @@ button { font-family: inherit; cursor: pointer; }
 }
 
 /* ---------- Совеня ---------- */
-.owl { width: 100%; height: auto; display: block; overflow: visible; }
+.char { width: 100%; height: auto; display: block; overflow: visible; }
 
 .mascot-wrap {
   position: fixed;
@@ -498,7 +498,7 @@ body.has-crown .acc-crown { display: inline; }
   gap: 18px;
   margin-bottom: 14px;
 }
-.owl-big { width: 150px; }
+.char-big { width: 150px; }
 .shop-balance {
   font-size: 36px;
   font-weight: 800;
@@ -623,7 +623,7 @@ body.has-crown .acc-crown { display: inline; }
   .hero { padding: 18px 20px; }
   .hero h1 { font-size: 30px; }
   .hero p { font-size: 20px; }
-  .hero .hero-owl { width: 100px; }
+  .hero .hero-char { width: 100px; }
   .section-title { font-size: 28px; }
   .location { min-height: 120px; gap: 12px; }
   .loc-badge { width: 72px; height: 72px; font-size: 40px; }
@@ -640,7 +640,9 @@ body.has-crown .acc-crown { display: inline; }
   .answer-btn.tiny-text { font-size: 22px; padding: 8px 4px; }
   .answer-btn.small-text { font-size: 28px; }
   .stars-badge { font-size: 22px; padding: 3px 12px; }
-  .hud-right { gap: 8px; }
+  .hud-right { gap: 6px; flex-wrap: wrap; }
+  .icon-btn { padding: 6px 12px; font-size: 20px; }
+  .hud-inner { padding: 8px 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -714,7 +716,7 @@ body.has-crown .acc-crown { display: inline; }
 .bonus-actions { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-top: 18px; }
 
 .joke { display: flex; align-items: center; gap: 14px; text-align: left; width: 100%; }
-.owl-joke { width: 130px; flex-shrink: 0; animation: bob 3s ease-in-out infinite; }
+.char-joke { width: 130px; flex-shrink: 0; animation: bob 3s ease-in-out infinite; }
 .joke-bubble {
   flex: 1;
   padding: 16px 20px;
@@ -819,7 +821,7 @@ body.has-crown .acc-crown { display: inline; }
   .subs-info { font-size: 20px; }
   .win-rating { font-size: 52px; }
   .joke { flex-direction: column; text-align: center; }
-  .owl-joke { width: 100px; }
+  .char-joke { width: 100px; }
   .joke-text { font-size: 24px; }
   .mem-card { min-height: 76px; font-size: 36px; }
   .feed-item { width: 78px; height: 78px; font-size: 44px; }
@@ -859,7 +861,7 @@ body.has-crown .acc-crown { display: inline; }
 .hint-btn:active { transform: translateY(3px); box-shadow: none; }
 .modal-box:has(.shop-grid) { max-height: 92vh; overflow-y: auto; }
 .shop-preview { position: sticky; top: -1px; z-index: 3; background: #fff; padding: 6px 0; }
-.shop-preview .owl-big { width: 130px; }
+.shop-preview .char-big { width: 130px; }
 
 /* ===== Крок 6: збереження прогресу ===== */
 .progress-note { font-size: 22px; text-align: center; margin: 0 0 18px; color: #455a64; }
@@ -883,7 +885,7 @@ body.has-crown .acc-crown { display: inline; }
   min-height: 64px; font-size: 28px; font-weight: 800; border-radius: 20px; border: 3px solid #388e3c;
   color: #fff; background: var(--green); box-shadow: 0 4px 0 #388e3c;
 }
-.mic-btn { width: 72px; background: #ff7043; border-color: #e64a19; box-shadow: 0 4px 0 #e64a19; }
+.mic-btn { padding: 4px 18px; font-size: 22px; background: #ff7043; border-color: #e64a19; box-shadow: 0 4px 0 #e64a19; }
 .send-btn { padding: 4px 22px; }
 .mic-btn:disabled, .send-btn:disabled { opacity: .5; }
 .mic-btn.listening { animation: pulse 1s ease-in-out infinite; background: #e53935; }
@@ -892,3 +894,65 @@ body.has-crown .acc-crown { display: inline; }
 .riddle-feedback.warn { color: #e65100; }
 .riddle-feedback.good { color: #2e7d32; }
 @media (prefers-reduced-motion: reduce) { .mic-btn.listening { animation: none; } }
+
+/* ===== Крок 7: класи, предмети, кольори розділів ===== */
+.c-green  { --accent: var(--green);  --accent-soft: var(--green-soft); }
+.c-orange { --accent: var(--orange); --accent-soft: var(--orange-soft); }
+.c-brand  { --accent: var(--brand);  --accent-soft: var(--brand-soft); }
+.c-purple { --accent: var(--purple); --accent-soft: var(--purple-soft); }
+.c-pink   { --accent: #d81b60; --accent-soft: #fce4ec; }
+.c-teal   { --accent: #00897b; --accent-soft: #e0f2f1; }
+.c-red    { --accent: #e53935; --accent-soft: #ffebee; }
+.grade-bar { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 4px 14px; }
+.grade-bar[hidden] { display: none; }
+.grade-chip {
+  min-height: 52px; padding: 4px 20px; font-size: 22px; font-weight: 800; color: #1a4fb3;
+  background: #fff; border: 3px solid #bcd4ff; border-radius: 999px; box-shadow: 0 3px 0 #bcd4ff;
+}
+.grade-chip.on { color: #fff; background: #2f6fed; border-color: #1f56c4; box-shadow: 0 3px 0 #1f56c4; }
+.subject-title { grid-column: 1 / -1; margin: 10px 4px 0; font-size: 28px; color: #37474f; }
+.subject-title:first-child { margin-top: 0; }
+#shop-grades { justify-content: center; margin-bottom: 12px; }
+
+/* ===== Крок 8: дерево розділів, хлібні крихти, успіхи ===== */
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 4px 10px; font-size: 20px; font-weight: 700; color: #607d8b; }
+.crumbs[hidden] { display: none; }
+.crumb { padding: 2px 4px; border: 0; background: none; font: inherit; color: inherit; }
+.crumb.link { color: #1a4fb3; text-decoration: underline; cursor: pointer; min-height: 40px; }
+.crumb.here { color: #263238; }
+.crumb-sep { color: #b0bec5; }
+.nav-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 0 4px 10px; }
+.nav-head .section-title { margin: 0; }
+.nav-sub { margin: 2px 0 0; font-size: 20px; color: #78909c; font-weight: 700; }
+.back-btn[hidden] { display: none; }
+.loc-bar { display: block; height: 10px; margin: 6px 0 2px; background: #e8eef8; border-radius: 999px; overflow: hidden; }
+.loc-bar i { display: block; height: 100%; background: var(--accent, #2f6fed); border-radius: 999px; }
+.subs-head { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.subs-crumbs { font-size: 16px; font-weight: 700; color: #78909c; text-align: center; }
+.subs-crumbs:empty { display: none; }
+.status-box { max-width: 820px; }
+.st-companion { display: flex; gap: 16px; align-items: center; background: #f3f8ff; border-radius: 22px; padding: 12px 16px; }
+.st-char { width: 120px; flex-shrink: 0; }
+.st-info { flex: 1; min-width: 0; }
+.st-name { font-size: 26px; font-weight: 900; color: #263238; }
+.st-hint, .st-streak, .st-sub, .st-wallet { font-size: 19px; font-weight: 700; color: #607d8b; margin-top: 4px; }
+.st-h { margin: 18px 4px 8px; font-size: 24px; color: #1a4fb3; }
+.st-bar { display: inline-block; flex: 1 1 90px; min-width: 70px; height: 12px; background: #e3eaf5; border-radius: 999px; overflow: hidden; vertical-align: middle; }
+.st-bar.big { display: block; height: 16px; margin-top: 8px; }
+.st-bar i { display: block; height: 100%; background: linear-gradient(90deg, #ffb300, #ff7043); border-radius: 999px; }
+.st-total { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 16px; background: #fffbe6; border-radius: 18px; font-size: 22px; font-weight: 800; }
+.st-total .st-bar { margin-top: 0; }
+.st-node { margin: 8px 0; padding: 4px 10px; background: #fff; border: 2px solid #e1e9f6; border-radius: 16px; }
+.st-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 48px; font-size: 21px; font-weight: 800; cursor: pointer; }
+.st-title { flex: 2 1 160px; }
+.st-num { font-size: 18px; color: #8d6e00; white-space: nowrap; }
+.st-kids { margin: 4px 0 6px 8px; padding-left: 8px; border-left: 4px solid #e1e9f6; }
+.st-badges { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.st-badge { padding: 10px; text-align: center; background: #f1f4f8; border-radius: 16px; opacity: .7; }
+.st-badge.got { background: #fff8e1; opacity: 1; border: 2px solid #ffd54f; }
+.st-badge-ico { font-size: 38px; }
+.st-badge-name { font-size: 19px; font-weight: 800; }
+.st-badge-desc { font-size: 15px; color: #78909c; font-weight: 700; }
+#shop-chars { justify-content: center; margin-bottom: 8px; }
+.char-chip { min-height: 48px; font-size: 20px; }
+@media (max-width: 760px) { #btn-status span { display: none; } .st-companion { flex-direction: column; text-align: center; } }
