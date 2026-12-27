@@ -1012,3 +1012,6 @@ div.st-head { padding-left: 26px; }
 .st-treehead { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .st-tools { display: flex; gap: 8px; flex-wrap: wrap; }
 .st-tools .mini-btn { min-height: 44px; font-size: 18px; }
+
+.sub-sep { grid-column: 1 / -1; margin: 12px 4px 0; font-size: 24px; color: var(--brand-ink); }
+.cmp-box { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 8px; max-width: 100%; border: 3px solid var(--line); border-radius: 16px; }

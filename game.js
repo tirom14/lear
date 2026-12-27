@@ -198,8 +198,27 @@ function registerCourse(def) {
   ['subs', 'tasksPerSub', 'seenCap'].forEach((k) => {
     if (c[k] !== undefined && !(Number.isInteger(c[k]) && c[k] >= 1)) { console.warn(`registerCourse(${c.id}): ${k} має бути цілим ≥ 1 — беру типове`); delete c[k]; }
   });
+  c.baseSubs = c.subs || DEFAULT_SUBS;   // перша частина (її складність не змінюється, коли додають нові рівні)
+  c.subs = c.baseSubs;
+  c.more = [];
   addNode(c);
   COURSES.push(c);
+  return true;
+}
+
+/* ---------- Нові рівні до наявного розділу (файли src/levels/*.js) ----------
+   extendCourse('id', { subs: 20, task: (t) => завдання, items: [ … ] })
+   Додає підрівні ПІСЛЯ наявних: t знову росте від 0 до 1, старі підрівні й прогрес не змінюються.
+   Можна викликати кілька разів (ще +20, ще +10…). Звання рахуються від першої частини, тому не знижуються. */
+function extendCourse(id, part) {
+  const c = NODES[id];
+  if (!c || c.kind !== 'course' || !part || !(Number.isInteger(part.subs) && part.subs >= 1) || typeof part.task !== 'function') {
+    console.error(`extendCourse(${id}): потрібен наявний розділ, subs ≥ 1 і task(t)`);
+    return false;
+  }
+  c.more.push({ subs: part.subs, task: part.task });
+  c.subs += part.subs;
+  c.items = c.items.concat(part.items || []);
   return true;
 }
 
@@ -440,21 +459,27 @@ function scopeTitle(scope) {
 /* Підсумок за вузлом: зірки, максимум, пройдено підрівнів, зароблено нагород */
 function nodeStats(id) {
   const cs = scopeCourses(id);
-  let stars = 0, done = 0, earned = 0, max = 0, total = 0;
+  let stars = 0, done = 0, earned = 0, max = 0, total = 0, rankMax = 0;
   cs.forEach((c) => {
     max += subsOf(c.id) * 3;
     total += subsOf(c.id);
+    rankMax += c.baseSubs * 3;
     stars += levelStars(c.id);
     done += Object.keys(progOf(c.id)).filter((k) => G.prog[c.id][k] > 0).length;
     earned += G.earned[c.id] || 0;
   });
-  return { stars, max, done, total, earned, courses: cs.length };
+  return { stars, max, rankMax, done, total, earned, courses: cs.length };
 }
 
 /* ---------- Вибір завдання без повторів ---------- */
 function makeTask(courseId, sub, i, seen) {
-  const t = clamp((sub - 1 + i / tasksOf(courseId)) / subsOf(courseId), 0, 0.999);
-  const maker = NODES[courseId].task;
+  const c = NODES[courseId];
+  let start = 0, len = c.baseSubs, maker = c.task;
+  for (const part of c.more) {          // у якій частині розділу цей підрівень
+    if (sub <= start + len) break;
+    start += len; len = part.subs; maker = part.task;
+  }
+  const t = clamp((sub - 1 - start + i / tasksOf(courseId)) / len, 0, 0.999);
   if (typeof maker !== 'function') throw new Error('завдання розділу ще не завантажено');
   let task, tries = 0;
   do { task = maker(t); tries++; } while (seen.has(task.key) && tries < 80);
@@ -1921,6 +1946,259 @@ registerCourse({
     { id: 'medal', slot: 'neck', icon: '🥇', name: 'Золота медаль',    price: 110, need: 50, line: 'Медаль! Ну, давно пора.', svg: `<path d="M72 132 L100 172 L128 132" stroke="#E53935" stroke-width="10" fill="none" stroke-linejoin="round"/><circle cx="100" cy="182" r="18" fill="#FFD54F" stroke="#F9A825" stroke-width="4"/><text x="100" y="190" text-anchor="middle" font-size="22" font-weight="900" fill="#F57F17" font-family="sans-serif">1</text>` }
   ]
 });
+
+/* Геометричний замок: підрівні 21–40 — кути й сторони кількох фігур, палички, довгі ряди, густі сцени */
+(() => {
+  const MANY = { triangle: 'трикутників', square: 'квадратів', rectangle: 'прямокутників', circle: 'кругів' };
+  const ANGLED = ['triangle', 'square', 'rectangle'];
+  const draw = (k, cls = 'ans-svg') => svgOf(k, { col: TYPE_COLOR[k] }, cls);
+  const row = (k, n) => Array.from({ length: n }, () => draw(k)).join('');
+  const q = (key, text, ans, hintText, visual, hi = 30) => ({
+    key, text, visual, options: numOptions(ans, { lo: 0, hi }), correct: String(ans), hintText, hintVisual: ''
+  });
+  function corners() {
+    const k = pick(ANGLED), n = rnd(2, 5), what = pick(['кутів', 'сторін']);
+    return q(`cn2_${k}_${n}_${what}`, `Скільки всього ${what}?`, n * SHAPES[k].corners, `У кожної фігури по ${SHAPES[k].corners}.`, row(k, n));
+  }
+  function mix() {
+    const a = pick(ANGLED), b = pick(ANGLED), n = rnd(1, 3), m = rnd(1, 2);
+    return q(`mx_${a}${n}_${b}${m}`, 'Скільки всього кутів на малюнку?', n * SHAPES[a].corners + m * SHAPES[b].corners,
+      'Порахуй кути кожної фігури. Додай.', row(a, n) + row(b, m));
+  }
+  function sticks() {
+    const k = pick(['triangle', 'square']), n = rnd(2, 6), s = SHAPES[k].sides;
+    return q(`sk_${k}_${n}`, `Скільки паличок треба на ${n} ${k === 'square' ? plural(n, 'квадрат', 'квадрати', 'квадратів') : plural(n, 'трикутник', 'трикутники', 'трикутників')}?`,
+      n * s, `На одну фігуру — ${s} палички.`, draw(k, 'shape'));
+  }
+  function moreCorners() {
+    const k = pick(FLAT), n = rnd(2, 4), j = pick(FLAT.filter((x) => x !== k)), m = rnd(1, 4);
+    const a = n * SHAPES[k].corners, b = m * SHAPES[j].corners;
+    return { key: `mc_${k}${n}_${j}${m}`, text: 'Де більше кутів?', visual: `<div class="cmp-box">${row(k, n)}</div>${op('чи')}<div class="cmp-box">${row(j, m)}</div>`,
+      options: [{ label: 'перша', value: 'L' }, { label: 'друга', value: 'R' }, { label: 'порівну', value: 'E' }],
+      correct: a > b ? 'L' : a < b ? 'R' : 'E', hintText: 'Порахуй кути в кожній рамці.', hintVisual: '' };
+  }
+  function pattern() {
+    const [A, B, C] = shuffle(FLAT);
+    const [name, unit] = pick([['ABB', [A, B, B]], ['AABB', [A, A, B, B]], ['ABCB', [A, B, C, B]], ['AAB', [A, A, B]]]);
+    const len = rnd(5, 6), seq = Array.from({ length: len + 1 }, (_, i) => unit[i % unit.length]);
+    const ans = seq.pop();
+    return { key: `pt2_${name}_${seq.join('')}`, text: 'Яка фігура наступна?', visual: seq.map((k) => draw(k)).join('') + qMark,
+      options: shuffle(FLAT).map((k) => ({ html: draw(k), value: k })), correct: ans, hintText: 'Знайди, що повторюється.', hintVisual: '' };
+  }
+  function crowd() {
+    const target = pick(FLAT), n = rnd(4, 7), list = Array.from({ length: n }, () => target);
+    const rest = rnd(3, 5);
+    for (let i = 0; i < rest; i++) list.push(pick(FLAT.filter((k) => k !== target)));
+    const field = layout(shuffle(list));
+    const notT = Math.random() < 0.4, ans = notT ? rest : n;
+    return { key: `cr_${notT ? 'n' : ''}${target}_${field.map((f) => f.key[0] + f.x).join('')}`,
+      text: notT ? `Скільки фігур — не ${SHAPES[target].name}?` : `Скільки тут ${MANY[target]}?`, visual: sceneField(field, false),
+      options: numOptions(ans, { lo: 1, hi: 12 }), correct: String(ans), hintText: 'Рахуй по одному, не поспішай.', hintVisual: '' };
+  }
+  function more(t) {
+    return weighted([
+      [3, corners], [t < 0.1 ? 0 : 2.5, sticks], [3, crowd], [t < 0.2 ? 0 : 3, pattern],
+      [t < 0.4 ? 0 : 2.5, mix], [t < 0.55 ? 0 : 2, moreCorners]
+    ])();
+  }
+  extendCourse('math1-castle', { subs: 20, task: more, items: [
+    { id: 'pirate', slot: 'head', icon: '🏴‍☠️', name: 'Капітанський капелюх', price: 70, need: 66, line: 'Йо-хо-хо і пляшка молока!', svg: '<path d="M46 50 Q50 2 100 2 Q150 2 154 50 Q100 30 46 50 Z" fill="#37474F" stroke="#FFD54F" stroke-width="4"/><circle cx="100" cy="22" r="9" fill="#fff"/><path d="M86 30 L114 40 M114 30 L86 40" stroke="#fff" stroke-width="4" stroke-linecap="round"/>' },
+    { id: 'unicorn', slot: 'head', icon: '🦄', name: 'Ріг єдинорога', price: 100, need: 84, line: 'Я єдиноріг. Не сперечайся.', svg: '<polygon points="88,48 100,-18 112,48" fill="#FFF59D" stroke="#FFB300" stroke-width="3" stroke-linejoin="round"/><path d="M92 30 L108 22 M94 16 L105 10 M96 4 L103 0" stroke="#FFB300" stroke-width="3"/><circle cx="80" cy="48" r="9" fill="#F48FB1"/><circle cx="120" cy="48" r="9" fill="#81D4FA"/>' },
+    { id: 'astro', slot: 'head', icon: '👨‍🚀', name: 'Шолом космонавта', price: 150, need: 102, line: 'Космос! Уроки видно згори.', svg: '<circle cx="100" cy="80" r="80" fill="#B3E5FC" fill-opacity=".18" stroke="#90A4AE" stroke-width="7"/><path d="M42 52 Q56 24 86 14" stroke="#fff" stroke-width="8" fill="none" stroke-linecap="round"/><line x1="100" y1="0" x2="100" y2="-14" stroke="#90A4AE" stroke-width="5"/><circle cx="100" cy="-18" r="7" fill="#E53935"/>' }
+  ] });
+})();
+
+/* Числовий ліс: підрівні 21–40 — три числа, двоцифрові без переходу через десяток, задачі на 2 дії */
+(() => {
+  const task = (key, text, ans, hintText, o = {}) => ({
+    key, text, visual: o.visual || '', options: numOptions(ans, { lo: 0, hi: o.hi || 100 }),
+    correct: String(ans), hintText, hintVisual: o.hintVisual || ''
+  });
+  function chain(t) {
+    const kind = pick(['++', '+-', '--']);
+    let a, b, c, ans;
+    if (kind === '++') { a = rnd(2, 9); b = rnd(1, 10 - a + 4); c = rnd(1, Math.max(1, Math.min(9, 20 - a - b))); ans = a + b + c; }
+    else if (kind === '+-') { a = rnd(3, 12); b = rnd(1, 8); c = rnd(1, Math.min(9, a + b - 1)); ans = a + b - c; }
+    else { a = rnd(9, 20); b = rnd(1, 6); c = rnd(1, Math.min(6, a - b)); ans = a - b - c; }
+    const s1 = kind === '--' ? '−' : '+', s2 = kind === '++' ? '+' : '−';
+    const first = kind === '--' ? a - b : a + b;
+    return task(`c3${a}${s1}${b}${s2}${c}`, `Скільки буде ${a} ${s1} ${b} ${s2} ${c}?`, ans, `Спершу ${a} ${s1} ${b} = ${first}.`, { hi: 30 });
+  }
+  function ones(t) {
+    const d = rnd(1, 9) * 10, u = rnd(1, 8);
+    if (Math.random() < 0.55) { const b = rnd(1, 9 - u); return task(`u+${d + u}_${b}`, `Скільки буде ${d + u} + ${b}?`, d + u + b, `Додай одиниці: ${u} + ${b}.`, { hintVisual: bundles(d / 10) + group(u, '🔹') + op('+') + group(b, '🔹') }); }
+    const b = rnd(1, u);
+    return task(`u-${d + u}_${b}`, `Скільки буде ${d + u} − ${b}?`, d + u - b, `Відніми одиниці: ${u} − ${b}.`, { hintVisual: bundles(d / 10) + group(u, '🔹', b) });
+  }
+  function tens(t) {
+    const u = rnd(1, 9), d = rnd(1, 8);
+    if (Math.random() < 0.55) { const k = rnd(1, 9 - d); return task(`t+${d}${u}_${k}`, `Скільки буде ${d * 10 + u} + ${k * 10}?`, (d + k) * 10 + u, `Додай десятки: ${d} + ${k}.`); }
+    const k = rnd(1, d);
+    return task(`t-${d}${u}_${k}`, `Скільки буде ${d * 10 + u} − ${k * 10}?`, (d - k) * 10 + u, `Відніми десятки: ${d} − ${k}.`);
+  }
+  function pairs(t) {
+    const plus = Math.random() < 0.55;
+    const a1 = rnd(2, 7), a0 = rnd(2, 7);
+    const b1 = plus ? rnd(1, 9 - a1) : rnd(1, a1 - 1), b0 = plus ? rnd(1, 9 - a0) : rnd(1, a0);
+    const a = a1 * 10 + a0, b = b1 * 10 + b0, s = plus ? '+' : '−';
+    return task(`p${a}${s}${b}`, `Скільки буде ${a} ${s} ${b}?`, plus ? a + b : a - b, `Десятки: ${a1} ${s} ${b1}. Одиниці: ${a0} ${s} ${b0}.`);
+  }
+  function missing(t) {
+    const d = rnd(2, 9) * 10, u = rnd(1, 9), k = rnd(1, 9 - 1) * 10;
+    if (Math.random() < 0.5) return task(`mx${d}_${u}`, 'Яке число пропущено?', u, `Від ${d + u} відніми ${d}.`, { visual: op(`${d} +`) + qMark + op(`= ${d + u}`) });
+    return task(`my${k}_${u}`, 'Яке число пропущено?', k + u, `Додай: ${u} + ${k}.`, { visual: qMark + op(`− ${k} = ${u}`) });
+  }
+  function story(t) {
+    const N = pick(NOUNS), a = rnd(5, 12), b = rnd(2, 6), c = rnd(1, 5);
+    const down = Math.random() < 0.5;
+    const ans = down ? a + b - c : a - c + b;
+    const text = down ? `Було ${nn(a, N)}. Додали ${b}, забрали ${c}.` : `Було ${nn(a, N)}. Забрали ${c}, додали ${b}.`;
+    return task(`st${down ? 'd' : 'u'}${a}_${b}_${c}`, `${text} Скільки?`, ans, down ? `Спершу ${a} + ${b}.` : `Спершу ${a} − ${c}.`, { hi: 30 });
+  }
+  function more(t) {
+    return weighted([
+      [t < 0.5 ? 4 : 1.5, chain], [3, ones], [t < 0.15 ? 0 : 3, tens],
+      [t < 0.25 ? 0 : 2, story], [t < 0.35 ? 0 : 3.5, pairs], [t < 0.5 ? 0 : 2, missing]
+    ])(t);
+  }
+  extendCourse('math1-forest', { subs: 20, task: more, items: [
+    { id: 'cape', slot: 'back', icon: '🦸', name: 'Плащ героя', price: 70, need: 66, line: 'Плащ є. Подвиги — потім.', svg: '<path d="M48 120 Q4 150 8 214 L40 200 L52 168 Z" fill="#E53935" stroke="#B71C1C" stroke-width="3"/><path d="M152 120 Q196 150 192 214 L160 200 L148 168 Z" fill="#E53935" stroke="#B71C1C" stroke-width="3"/>' },
+    { id: 'jetpack', slot: 'back', icon: '🚀', name: 'Ранець-ракета', price: 100, need: 84, line: 'Поїхали! Тільки недалеко.', svg: '<rect x="8" y="104" width="30" height="76" rx="14" fill="#B0BEC5" stroke="#546E7A" stroke-width="3"/><rect x="162" y="104" width="30" height="76" rx="14" fill="#B0BEC5" stroke="#546E7A" stroke-width="3"/><path d="M12 180 L23 214 L34 180 Z" fill="#FF9800"/><path d="M166 180 L177 214 L188 180 Z" fill="#FF9800"/><circle cx="23" cy="128" r="7" fill="#4FC3F7"/><circle cx="177" cy="128" r="7" fill="#4FC3F7"/>' },
+    { id: 'dragonwings', slot: 'back', icon: '🐉', name: 'Крила дракона', price: 150, need: 102, line: 'Я дракон. Вогню не буде.', svg: '<path d="M46 118 L2 44 L6 96 L0 104 L14 122 L4 140 L30 138 L26 160 L50 148 Z" fill="#26A69A" stroke="#00695C" stroke-width="4" stroke-linejoin="round"/><path d="M154 118 L198 44 L194 96 L200 104 L186 122 L196 140 L170 138 L174 160 L150 148 Z" fill="#26A69A" stroke="#00695C" stroke-width="4" stroke-linejoin="round"/>' }
+  ] });
+})();
+
+/* Терези порівняння: підрівні 21–40 — вирази з двоцифровими числами, порядок чисел, знак дії */
+(() => {
+  const nums = (arr) => arr.map((v) => ({ label: String(v), value: String(v) }));
+  const E = (t, v) => ({ t, v, isExpr: true });
+  function tensExpr() {
+    if (Math.random() < 0.5) { const a = rnd(1, 7), b = rnd(1, 9 - a); return E(`${a * 10} + ${b * 10}`, (a + b) * 10); }
+    const a = rnd(3, 10), b = rnd(1, a - 1); return E(`${a * 10} − ${b * 10}`, (a - b) * 10);
+  }
+  function twoExpr() {
+    const d = rnd(1, 9) * 10, u = rnd(1, 8);
+    if (Math.random() < 0.5) { const b = rnd(1, 9 - u); return E(`${d + u} + ${b}`, d + u + b); }
+    const b = rnd(1, u); return E(`${d + u} − ${b}`, d + u - b);
+  }
+  function chainExpr() {
+    const a = rnd(3, 9), b = rnd(1, 9), c = rnd(1, Math.min(9, a + b - 1));
+    return E(`${a} + ${b} − ${c}`, a + b - c);
+  }
+  const versusNum = (make, step) => () => {
+    const e = make(), n = clamp(e.v + pick([-2, -1, 0, 0, 1, 2]) * step, 0, 100);
+    return Math.random() < 0.5 ? cmpTask(e, plain(n), 'expr') : cmpTask(plain(n), e, 'expr');
+  };
+  const versusExpr = () => {
+    let L, R, g = 0;
+    do { L = twoExpr(); R = Math.random() < 0.5 ? twoExpr() : tensExpr(); } while (L.t === R.t && ++g < 30);
+    return cmpTask(L, R, 'expr');
+  };
+  function extreme() {
+    const set = new Set(), base = rnd(1, 9) * 10;
+    while (set.size < 4) set.add(Math.random() < 0.6 ? base + rnd(0, 9) : rnd(10, 99));
+    const arr = [...set], max = Math.random() < 0.5;
+    return { key: `x4_${max ? 'M' : 'm'}_${arr.slice().sort((a, b) => a - b).join('_')}`, text: max ? 'Яке число найбільше?' : 'Яке число найменше?',
+      visual: '', options: nums(shuffle(arr)), correct: String(max ? Math.max(...arr) : Math.min(...arr)), hintText: 'Спершу порівняй десятки.', hintVisual: '' };
+  }
+  function order() {
+    const set = new Set();
+    while (set.size < 3) set.add(rnd(5, 99));
+    const up = [...set].sort((a, b) => a - b), asc = Math.random() < 0.6;
+    const right = (asc ? up : up.slice().reverse()).join(', ');
+    const other = [[up[1], up[0], up[2]], [up[0], up[2], up[1]], (asc ? up.slice().reverse() : up)].map((x) => x.join(', '));
+    return { key: `or_${asc ? 'a' : 'd'}_${up.join('_')}`, text: asc ? 'Де числа від меншого до більшого?' : 'Де числа від більшого до меншого?',
+      visual: '', options: shuffle([right].concat(other)).map((v) => ({ label: v, value: v })), correct: right,
+      hintText: asc ? 'Почни з найменшого.' : 'Почни з найбільшого.', hintVisual: '' };
+  }
+  function diff() {
+    const a = rnd(2, 9) * 10 + rnd(2, 9), b = Math.random() < 0.5 ? rnd(1, Math.floor(a / 10) - 1) * 10 : rnd(1, a % 10);
+    const ans = a - b;
+    return { key: `df2_${a}_${b}`, text: `Яке число на ${b} менше за ${a}?`, visual: '', options: numOptions(ans, { lo: 0, hi: 99 }),
+      correct: String(ans), hintText: `Від ${a} відніми ${b}.`, hintVisual: '' };
+  }
+  function sign() {
+    const plus = Math.random() < 0.5, a = rnd(2, 15), b = rnd(1, plus ? 9 : a - 1), r = plus ? a + b : a - b;
+    return { key: `sg_${a}${plus ? '+' : '-'}${b}`, text: 'Який знак дії пропущено?', visual: op(a) + qMark + op(`${b} = ${r}`),
+      options: [{ label: '+', value: '+' }, { label: '−', value: '-' }], correct: plus ? '+' : '-',
+      hintText: r > a ? 'Число стало більшим.' : 'Число стало меншим.', hintVisual: '' };
+  }
+  function more(t) {
+    return weighted([
+      [t < 0.4 ? 3 : 1, versusNum(tensExpr, 10)], [3, versusNum(twoExpr, 1)], [2.5, extreme],
+      [t < 0.15 ? 0 : 2, order], [t < 0.25 ? 0 : 1.5, sign], [t < 0.3 ? 0 : 2, diff],
+      [t < 0.35 ? 0 : 2, versusNum(chainExpr, 1)], [t < 0.5 ? 0 : 3, versusExpr]
+    ])();
+  }
+  extendCourse('math1-scales', { subs: 20, task: more, items: [
+    { id: 'heartgl', slot: 'face', icon: '😍', name: 'Окуляри-сердечка', price: 70, need: 66, line: 'Дивлюсь на числа з любов’ю.', svg: '<path d="M70 108 Q30 84 42 64 Q56 48 70 66 Q84 48 98 64 Q110 84 70 108 Z" fill="#F48FB1" fill-opacity=".45" stroke="#E91E63" stroke-width="5"/><path d="M130 108 Q90 84 102 64 Q116 48 130 66 Q144 48 158 64 Q170 84 130 108 Z" fill="#F48FB1" fill-opacity=".45" stroke="#E91E63" stroke-width="5"/>' },
+    { id: 'earmuffs', slot: 'ears', icon: '🧸', name: 'Пухнасті навушники', price: 100, need: 84, line: 'Тепло вухам. Мудрість не мерзне.', svg: '<path d="M32 82 Q32 24 100 24 Q168 24 168 82" fill="none" stroke="#EC407A" stroke-width="7"/><circle cx="32" cy="88" r="21" fill="#F8BBD0" stroke="#EC407A" stroke-width="4" stroke-dasharray="3 4"/><circle cx="168" cy="88" r="21" fill="#F8BBD0" stroke="#EC407A" stroke-width="4" stroke-dasharray="3 4"/>' },
+    { id: 'mask', slot: 'face', icon: '🎭', name: 'Золота маска', price: 150, need: 102, line: 'Хто це? Ніхто не вгадає.', svg: '<path fill-rule="evenodd" d="M36 70 Q70 42 100 68 Q130 42 164 70 Q164 112 128 110 Q108 108 100 94 Q92 108 72 110 Q36 112 36 70 Z M52 82 a18 17 0 1 0 36 0 a18 17 0 1 0 -36 0 Z M112 82 a18 17 0 1 0 36 0 a18 17 0 1 0 -36 0 Z" fill="#FFCA28" stroke="#FF8F00" stroke-width="3"/>' }
+  ] });
+})();
+
+/* Країна величин: підрівні 21–40 — дм і см, літри, три покупки, решта з 50 і 100 грн */
+(() => {
+  const q = (key, text, ans, unit, hintText, o = {}) => ({
+    key, text, visual: o.visual || '', options: numOptions(ans, { lo: 0, hi: o.hi || 100, unit }),
+    correct: String(ans), hintText, hintVisual: o.hintVisual || ''
+  });
+  function toCm() {
+    const d = rnd(2, 9), c = rnd(0, 9), n = d * 10 + c;
+    return q(`dc${n}`, `${d} дм ${c} см — це скільки см?`, n, 'см', `1 дм = 10 см. ${d} дм = ${d * 10} см.`, { visual: op(`${d} дм ${c} см = ?`) });
+  }
+  function cmpLen() {
+    const d = rnd(1, 9), cm = clamp(d * 10 + pick([-12, -5, -1, 0, 1, 5, 12]), 1, 99);
+    const flip = Math.random() < 0.5, l = flip ? `${cm} см` : `${d} дм`, r = flip ? `${d} дм` : `${cm} см`;
+    const lv = flip ? cm : d * 10, rv = flip ? d * 10 : cm;
+    return { key: `cl${l}_${r}`, text: 'Який знак поставити?', visual: op(l) + qMark + op(r),
+      options: ['<', '=', '>'].map((v) => ({ label: v, value: v })), correct: lv > rv ? '>' : lv < rv ? '<' : '=',
+      hintText: `${d} дм = ${d * 10} см.`, hintVisual: op('1 дм = 10 см') };
+  }
+  function litres() {
+    const plus = Math.random() < 0.5, a = rnd(5, 20), b = rnd(1, plus ? 10 : a - 1);
+    return plus
+      ? q(`l+${a}_${b}`, `У бочці ${a} л. Долили ${b} л. Стало?`, a + b, 'л', `${a} + ${b}.`, { visual: op(`🛢️ ${a} л + ${b} л`) })
+      : q(`l-${a}_${b}`, `У бідоні ${a} л. Відлили ${b} л. Лишилось?`, a - b, 'л', `${a} − ${b}.`, { visual: op(`🥛 ${a} л − ${b} л`) });
+  }
+  function three() {
+    const list = shuffle(TOYS).slice(0, 3), p = [rnd(2, 9), rnd(1, 6), rnd(1, 5)];
+    return q(`3b${list.map((x, i) => x.e + p[i]).join('')}`, 'Скільки коштують три покупки разом?', p[0] + p[1] + p[2], 'грн',
+      `Спершу ${p[0]} + ${p[1]}.`, { visual: list.map((x, i) => priceTag(x, p[i])).join(op('+')), hi: 30 });
+  }
+  function change() {
+    const T = pick(TOYS), m = pick([50, 50, 100]), p = Math.random() < 0.6 ? rnd(1, m / 10 - 1) * 10 : rnd(1, m / 5 - 1) * 5;
+    return q(`ch2_${T.e}${m}_${p}`, `Є ${m} грн. Ціна ${p} грн. Решта?`, m - p, 'грн', `${m} − ${p}. Рахуй десятками.`,
+      { visual: note(m) + op('−') + priceTag(T, p) });
+  }
+  function twoStep() {
+    const a = rnd(2, 8), b = rnd(2, 8), m = pick([20, 20, 30]);
+    const [A, B] = twoToys();
+    return q(`ts2_${m}_${A.e}${a}_${B.e}${b}`, `Є ${m} грн. Купили два товари. Решта?`, m - a - b, 'грн',
+      `Спершу ${a} + ${b} = ${a + b}.`, { visual: note(m) + op('−') + priceTag(A, a) + priceTag(B, b), hi: 30 });
+  }
+  function mass3() {
+    const a = rnd(2, 9), b = rnd(2, 8), c = rnd(1, Math.min(9, a + b - 1)), F = pick(MASS_FOOD);
+    return q(`m3${F.e}${a}_${b}_${c}`, `Було ${a} кг і ${b} кг. З’їли ${c} кг.`, a + b - c, 'кг', `${a} + ${b} − ${c}. Скільки лишилось?`,
+      { visual: `<span class="item">${F.e}</span>` + weight(a) + op('+') + weight(b) + op('−') + weight(c), hi: 30 });
+  }
+  function ribbon() {
+    const total = rnd(3, 9) * 10 + rnd(0, 9), cut = rnd(1, Math.floor(total / 10) - 1) * 10;
+    return q(`rb${total}_${cut}`, `Стрічка ${total} см. Відрізали ${cut} см.`, total - cut, 'см', `${total} − ${cut}. Скільки лишилось?`,
+      { visual: op(`🎀 ${total} см − ${cut} см`) });
+  }
+  function more(t) {
+    return weighted([
+      [3, toCm], [2.5, litres], [2.5, three], [t < 0.15 ? 0 : 2.5, ribbon], [t < 0.2 ? 0 : 2.5, cmpLen],
+      [t < 0.3 ? 0 : 3, change], [t < 0.4 ? 0 : 2.5, mass3], [t < 0.55 ? 0 : 3, twoStep]
+    ])();
+  }
+  extendCourse('math1-units', { subs: 20, task: more, items: [
+    { id: 'bell', slot: 'neck', icon: '🔔', name: 'Дзвіночок', price: 70, need: 66, line: 'Дзень! Перерва оголошена.', svg: '<path d="M46 138 Q100 164 154 138" stroke="#8D6E63" stroke-width="7" fill="none"/><path d="M84 180 Q84 150 100 150 Q116 150 116 180 L122 188 L78 188 Z" fill="#FFCA28" stroke="#FF8F00" stroke-width="3"/><circle cx="100" cy="193" r="6" fill="#8D6E63"/>' },
+    { id: 'garland', slot: 'neck', icon: '🌸', name: 'Віночок на шиї', price: 100, need: 84, line: 'Пахне літом і відмінними оцінками.', svg: '<path d="M44 138 Q100 176 156 138" stroke="#43A047" stroke-width="6" fill="none"/><circle cx="50" cy="141" r="11" fill="#F06292"/><circle cx="74" cy="153" r="11" fill="#FFD54F"/><circle cx="100" cy="158" r="12" fill="#BA68C8"/><circle cx="126" cy="153" r="11" fill="#4FC3F7"/><circle cx="150" cy="141" r="11" fill="#FF8A65"/><circle cx="100" cy="158" r="4" fill="#fff"/><circle cx="74" cy="153" r="4" fill="#fff"/><circle cx="126" cy="153" r="4" fill="#fff"/>' },
+    { id: 'gemneck', slot: 'neck', icon: '💎', name: 'Кристал мудрості', price: 150, need: 102, line: 'Сяю. Від знань, звісно.', svg: '<path d="M62 132 L100 168 L138 132" stroke="#B0BEC5" stroke-width="5" fill="none"/><polygon points="84,170 92,160 108,160 116,170 100,198" fill="#4DD0E1" stroke="#00838F" stroke-width="3" stroke-linejoin="round"/><path d="M84 170 L116 170 M92 160 L100 198 L108 160" stroke="#fff" stroke-width="2" fill="none" opacity=".8"/>' }
+  ] });
+})();
 
 /* ==========================================================
    ПЕРСОНАЖ: Лисеня. Приклад другого помічника: той самий каркас сітки,
@@ -3415,6 +3693,12 @@ function renderSubs() {
     const open = isUnlocked(lv, k);
     const r = progOf(lv)[k] || 0;
     if (!open && !firstLocked) firstLocked = k;
+    if (k === NODES[lv].baseSubs + 1) {
+      const sep = document.createElement('h3');
+      sep.className = 'sub-sep';
+      sep.textContent = '🚀 Складніші рівні';
+      grid.appendChild(sep);
+    }
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'sub-tile' + (open ? '' : ' locked') + (r ? ' done' : (open ? ' next' : ''));
@@ -3899,7 +4183,7 @@ function statusNode(n, openIds) {
   if (n.wallet) {
     const cur = currencyOf(n.id);
     const earned = st.earned + (G.earnedExtra[n.id] || 0);
-    const r = rankOf(n.id, st.stars, st.max);
+    const r = rankOf(n.id, st.stars, st.rankMax);
     box.appendChild(elx('div', 'st-wallet',
       `${cur.icon} на рахунку: ${walletBalance(n.id)}  ·  зароблено: ${earned}  ·  витрачено: ${G.spent[n.id] || 0}  ·  звання: «${r.title}»`));
   }
